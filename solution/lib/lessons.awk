@@ -497,13 +497,213 @@ function stop_parse(s,   t, w, arg, k, g, i, all, ng, seen, list) {
   return 1
 }
 
-# until_met(u, today): 1 when the lesson's until condition is met, so it stops nothing. A date counts as met on
-# that day. Every other condition counts as not met here.
-function until_met(u, today) {
+# until_met(u, today, id): 1 when the lesson's until condition is met, so it stops nothing. A date counts as met
+# on that day. The other conditions code can check are checked by the hook (lib/endings.sh), which lists the ids
+# whose condition is met in ONCE_MET (" L3 L7").
+function until_met(u, today, id) {
+  until_parse(u)
+  if (UK == "date") return today != "" && today >= UA
+  return index(" " ENVIRON["ONCE_MET"] " ", " L" id " ") > 0
+}
+
+# until_parse(u): reads an until field. Sets UK, the kind (none, date, file-gone, file-exists, file-has,
+# file-lacks, merged or said); UA, the date, path, branch or event; UB, the text a file-has or file-lacks looks
+# for, or the target of merged ("" when none is written). Returns the field written the standard way. Text that
+# names no condition code can check becomes "said <text>": it ends through an Ended: line.
+function until_parse(u,   t, k, rest, p, at) {
+  UK = UA = UB = ""
+  gsub(/[ \t]+/, " ", u)
   u = unwrap(u)
   sub(/[.]$/, "", u)
-  if (u ~ /^date [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) return today != "" && today >= substr(u, 6)
-  return 0
+  u = unwrap(u)
+  t = tolower(u)
+  if (u == "" || t == "not set" || t == "none" || t == "never" || t == "n/a" || t == "-") { UK = "none"; return "not set" }
+  if (t ~ /^(date )?[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) { UK = "date"; UA = substr(u, length(u) - 9); return "date " UA }
+  if (match(t, /^file[- ](gone|exists|has|lacks)( *: *| +)/)) {
+    k = substr(t, 6, RLENGTH - 5)
+    sub(/[ :]+$/, "", k)
+    k = "file-" k
+    rest = substr(u, RLENGTH + 1)
+    if (k == "file-has" || k == "file-lacks") {
+      at = index(rest, " :: ")
+      if (!at) return until_said(u)
+      p = until_path(substr(rest, 1, at - 1))
+      UB = unwrap(substr(rest, at + 4))
+      if (p == "" || UB == "") return until_said(u)
+      UK = k
+      UA = p
+      return k " " p " :: " UB
+    }
+    p = until_path(rest)
+    if (p == "") return until_said(u)
+    UK = k
+    UA = p
+    return k " " p
+  }
+  if (match(t, /^said( *: *| +)/)) return until_said(substr(u, RLENGTH + 1))
+  if (match(t, /^merged?( *: *| +)/)) rest = substr(u, RLENGTH + 1)
+  else if (match(t, / (is|gets|got|was|has been) merged( into [^ ]+)?$/)) {
+    rest = substr(u, 1, RSTART - 1)
+    if ((at = index(tolower(substr(u, RSTART)), " into "))) rest = rest substr(u, RSTART + at - 1)
+  } else return until_said(u)
+  at = index(tolower(rest), " into ")
+  if (at) { UB = branch_name(substr(rest, at + 6)); rest = substr(rest, 1, at - 1) }
+  UA = branch_name(rest)
+  if (UA == "") return until_said(unwrap(rest) " is merged")
+  UK = "merged"
+  return "merged " UA (UB != "" ? " into " UB : "")
+}
+
+function until_said(e) {
+  UK = "said"
+  UA = e
+  UB = ""
+  return "said " e
+}
+
+# until_reason(u): what happened, in words, for a lesson whose until is met: "the redesign branch is merged into
+# main".
+function until_reason(u) {
+  until_parse(u)
+  if (UK == "date") return "its end date " UA " has come"
+  if (UK == "file-gone") return UA " is gone"
+  if (UK == "file-exists") return UA " exists now"
+  if (UK == "file-has") return UA " now holds \"" UB "\""
+  if (UK == "file-lacks") return UA " no longer holds \"" UB "\""
+  if (UK == "merged") return "the " UA " branch is merged into " UB
+  return "its condition is met"
+}
+
+# branch_name(s): a branch name from the words around it ("the `redesign` branch"), or "" when it is no plain
+# branch name git would take.
+function branch_name(s) {
+  s = unwrap(s)
+  sub(/^the +/, "", s)
+  sub(/^branch +/, "", s)
+  sub(/ +branch$/, "", s)
+  s = unwrap(s)
+  if (s !~ /^[A-Za-z0-9._\/-]+$/ || s ~ /^[-.\/]/ || s ~ /[.\/]$/ || index(s, "..") || index(s, "//") || s ~ /[.]lock$/ ||
+    s == "HEAD") return ""
+  return s
+}
+
+# until_path(p): a path of an until condition, from the project root, or "" when it can't be used: a wildcard,
+# shell punctuation, a way out of the project, or the .worklog folder, which the plugin never reads.
+function until_path(p) {
+  p = unwrap(p)
+  while (substr(p, 1, 2) == "./") p = substr(p, 3)
+  sub(/\/+$/, "", p)
+  if (p == "" || p ~ /^[\/~$-]/ || p ~ /[*?{}|;&<>()`"'\\$]/ || index(p, "[") || index(p, "]")) return ""
+  if (p ~ /(^|\/)\.\.(\/|$)/ || index(p, "//") || p ~ /^\.worklog(\/|$)/) return ""
+  return p
+}
+
+# protect(arr, k, n): marks PROT[k, i] for each line of arr[k, 1..n] that sits in a block marked
+# <!-- DO NOT EDIT -->. No writer ever changes such a line. A marker right after a line that opens a tag
+# (<work-log>) protects from that line to the one that closes it. Otherwise the block runs to the next marker or
+# to an end marker (<!-- END DO NOT EDIT -->), and with neither, to the end of the file.
+function protect(arr, k, n,   i, j, p, tag, from, end) {
+  for (i = 1; i <= n; i++) {
+    if (!dne_marker(arr[k, i]) || dne_end(arr[k, i])) continue
+    from = i
+    end = 0
+    p = i - 1
+    while (p >= 1 && arr[k, p] ~ /^[ \t\r]*$/) p--
+    if (p >= 1 && match(arr[k, p], /^[ \t]*<[A-Za-z][A-Za-z0-9_.-]*/) && arr[k, p] ~ /^[^\/]*>[ \t\r]*$/) {
+      tag = substr(arr[k, p], RSTART, RLENGTH)
+      sub(/^[ \t]*</, "", tag)
+      for (j = i + 1; j <= n; j++) if (index(arr[k, j], "</" tag ">")) { end = j; from = p; break }
+    }
+    if (!end) for (j = i + 1; j <= n; j++) if (dne_marker(arr[k, j])) { end = j; break }
+    if (!end) end = n
+    for (j = from; j <= end; j++) PROT[k, j] = 1
+    i = end
+  }
+}
+
+function dne_marker(l) { return tolower(l) ~ /<!--[ \t]*(end[ \t]+|\/[ \t]*)?do[ -]not[ -]edit/ }
+function dne_end(l) { return tolower(l) ~ /<!--[ \t]*(end[ \t]+|\/[ \t]*)do[ -]not[ -]edit/ }
+
+# path_tokens(line, lesson): finds the words of a line that may name a file or folder of the project and sets TKN,
+# TK[1..TKN] (the path) and TS[i] (where it starts in the line). A URL, an absolute or home path, a variable, a
+# flag, the .worklog folder and a word with ".." are skipped; a glob counts for its folders before the first
+# wildcard (api/** names api). In a lesson line the from and until fields are never read: an until operand is
+# what the condition waits for, not a reference to repair.
+function path_tokens(line, lesson,   n, i, s, w, c, lo, hi) {
+  TKN = 0
+  while (match(line, /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^ \t<>()"'`]*/)) line = substr(line, 1, RSTART - 1) blanks(RLENGTH) substr(line, RSTART + RLENGTH)
+  lo = hi = 0
+  if (lesson) {
+    field_span(line, "from")
+    lo = SPAN_LO
+    hi = SPAN_HI
+    field_span(line, "until")
+  }
+  n = length(line)
+  i = 1
+  while (i <= n) {
+    if (substr(line, i, 1) !~ /[A-Za-z0-9._\/@~$*?+-]/) { i++; continue }
+    s = i
+    while (i <= n && substr(line, i, 1) ~ /[A-Za-z0-9._\/@~$*?+-]/) i++
+    if (lesson && ((s >= lo && s <= hi) || (s >= SPAN_LO && s <= SPAN_HI))) continue
+    path_word(substr(line, s, i - s), s)
+  }
+  return TKN
+}
+
+function blanks(n,   s) {
+  s = ""
+  while (n-- > 0) s = s " "
+  return s
+}
+
+# field_span(line, name): sets SPAN_LO and SPAN_HI to where that field of a lesson line starts and ends (0 when
+# it has none).
+function field_span(line, name,   key, p, at, v) {
+  SPAN_LO = SPAN_HI = 0
+  key = " | " name ": "
+  p = 0
+  while ((at = index(substr(line, p + 1), key)) > 0) p += at
+  if (!p) return
+  SPAN_LO = p
+  v = substr(line, p + length(key))
+  at = index(v, " | ")
+  SPAN_HI = at ? p + length(key) + at - 2 : length(line)
+}
+
+function path_word(w, s,   b, stem, ext, slash) {
+  while (substr(w, 1, 2) == "./") { w = substr(w, 3); s += 2 }
+  if (w ~ /^[\/~$@-]/) return
+  slash = index(w, "/")
+  if (match(w, /[*?]/)) {
+    b = substr(w, 1, RSTART - 1)
+    if (!match(b, /.*\//)) return
+    w = substr(b, 1, RLENGTH - 1)
+  }
+  sub(/[.]+$/, "", w)
+  sub(/\/+$/, "", w)
+  sub(/-+$/, "", w)
+  if (w == "" || w !~ /[A-Za-z]/ || index(w, "..") || index(w, "//") || w ~ /[$~*?]/ || length(w) > 200) return
+  if (w ~ /^\.worklog(\/|$)/) return
+  # A word with no slash at all is a path only when it has an extension: a folder is written api/ or api/**.
+  if (!slash) {
+    if (!match(w, /[.][A-Za-z0-9]+$/)) return
+    stem = substr(w, 1, RSTART - 1)
+    ext = substr(w, RSTART + 1)
+    if (ext !~ /[A-Za-z]/ || (length(stem) < 2 && length(ext) < 2)) return
+  }
+  TK[++TKN] = w
+  TS[TKN] = s
+}
+
+# qnorm(s): text as Ended: compares it: lower case, no markdown marks, single spaces, no closing punctuation.
+function qnorm(s) {
+  s = tolower(s)
+  gsub(/[`*_~]/, "", s)
+  gsub(/[ \t\r]+/, " ", s)
+  sub(/^ /, "", s)
+  sub(/[ .,;:!?]+$/, "", s)
+  return s
 }
 
 # hash(s): a checksum of a short text, the same as the fallback of lib/base.sh.

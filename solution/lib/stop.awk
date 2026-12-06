@@ -6,19 +6,29 @@
 #   next <n>                     the next free lesson id
 #   write <file>                 move ONCE_NEW/<file> into place (once.md, moments.md or once-<area>.md)
 #   remove <file>                the file's last lesson ended or moved away
+#   other <k> <shown name>       move ONCE_NEW/other-<k> over the k-th file of ONCE_OTHERS, a file that is not ours
+#   forget L<n>                  the lesson ended: drop its counters from state
+#   ended <n>                    count n more ended lessons in state
+#   lostseen <key>               a gone path was reported: don't report it again this session
+#   note <line>                  at session start: a line for Claude, to pass on to the user
+#   notice <line>                at turn end: a line for Claude at the next prompt
 #   block <message>              keep Claude going once, with this message
 #   json <object>                the receipt for the user, as hook JSON output
 #   log <fixed words>            a line for the debug log, with ids and file names only
 # Every field is scrubbed before it is used. When the rule loses a value to the scrubber, or the why is left with
 # fewer than three words, or a secret turns up in any other field, the lesson is dropped and Claude is asked to
 # name the variable instead.
-# Before it files anything, it moves each lesson that sits in the wrong file to the right one, keeping its id:
-# a path lesson that an earlier version kept in moments.md goes to its own path file.
-# Environment: ONCE_MODE (stop, or start: no reply, only the move, and no receipt), ONCE_TODAY, ONCE_NEXT,
-# ONCE_GITNAME, ONCE_RULESDIR (.claude/rules), ONCE_DIR (.claude/once), ONCE_FILES (the once-*.md files in
-# ONCE_RULESDIR, one name per line), ONCE_NEW, ONCE_LASTING (yes when the prompt raised the lasting flag),
+# Before it files anything, it sweeps: it replaces each path that moved with its new home (ONCE_HOMES) in the
+# lesson lines and the other instruction files, moves each lesson that sits in the wrong file to the right one,
+# keeping its id, and deletes each lesson whose until is met (ONCE_MET). A line in a DO NOT EDIT block of another
+# instruction file is never changed.
+# Environment: ONCE_MODE (stop, or start: no reply, only the sweep, and notes instead of a receipt), ONCE_TODAY,
+# ONCE_NEXT, ONCE_GITNAME, ONCE_RULESDIR (.claude/rules), ONCE_DIR (.claude/once), ONCE_FILES (the once-*.md files
+# in ONCE_RULESDIR, one name per line), ONCE_NEW, ONCE_LASTING (yes when the prompt raised the lasting flag),
 # ONCE_NAMES (the .env variables whose values the prompt held, comma-separated), ONCE_AGAIN (true when Claude is
-# already continuing).
+# already continuing), ONCE_OTHERS (the project's own instruction files, lib/endings.sh), ONCE_MET, ONCE_HOMES,
+# ONCE_LOSTSEEN (keys of gone paths reported already this session), ONCE_TARGET and ONCE_OPEN (for a merged
+# condition: the target branch and the branches not in it yet).
 
 BEGIN {
   TODAY = ENVIRON["ONCE_TODAY"]
@@ -27,22 +37,36 @@ BEGIN {
   NE = 0
   SAW = 0
   NPF = 0
+  TARGET = ENVIRON["ONCE_TARGET"]
+  nb = split(ENVIRON["ONCE_OPEN"], b, "\n")
+  for (i = 1; i <= nb; i++) if (b[i] != "") OPEN[b[i]] = 1
+  nb = split(ENVIRON["ONCE_MET"], b, " ")
+  for (i = 1; i <= nb; i++) if (b[i] ~ /^L[0-9]+$/) MET[substr(b[i], 2) + 0] = 1
+  nb = split(ENVIRON["ONCE_HOMES"], b, "\n")
+  for (i = 1; i <= nb; i++) if ((t = index(b[i], "\t")) > 1) { HOME[substr(b[i], 1, t - 1)] = substr(b[i], t + 1); NHOME++ }
+  nb = split(ENVIRON["ONCE_LOSTSEEN"], b, "\n")
+  for (i = 1; i <= nb; i++) if (b[i] != "") LOSTSEEN[b[i]] = 1
 }
 
 { stop_line($0) }
 
 END {
   load_all()
+  load_others()
   next_id = ENVIRON["ONCE_NEXT"] + 0
   if (next_id <= MAXID) next_id = MAXID + 1
   if (next_id < 1) next_id = 1
+  repair()
   relocate()
+  sweep()
   for (i = 1; i <= NE; i++) file_ended(i)
   for (i = 1; i <= NN; i++) file_noted(i)
   save("once.md")
   for (i = 1; i <= NPF; i++) save(PF[i])
   save("moments.md")
+  save_others()
   if (!START) print "next\t" next_id
+  if (NENDED) print "ended\t" NENDED
   report()
 }
 
@@ -164,6 +188,120 @@ function shown_name(f) {
   return ".claude/rules/" f
 }
 
+# our_files(): fills FILES[1..n] with our lesson files in a fixed order, once.md first and moments.md last.
+function our_files(   n, i) {
+  n = 0
+  FILES[++n] = "once.md"
+  for (i = 1; i <= NPF; i++) FILES[++n] = PF[i]
+  FILES[++n] = "moments.md"
+  return n
+}
+
+# load_others(): reads the project's own instruction files, named in ONCE_OTHERS ("<shown name><tab><path>", with
+# "<tab>noeol" when the file does not end in a newline), and marks the lines of their DO NOT EDIT blocks.
+function load_others(   n, f, i, p, m, line) {
+  n = split(ENVIRON["ONCE_OTHERS"], f, "\n")
+  NO = 0
+  for (i = 1; i <= n; i++) {
+    if (split(f[i], p, "\t") < 2) continue
+    NO++
+    OS[NO] = p[1]
+    ONOEOL[NO] = p[3] == "noeol"
+    m = 0
+    while ((getline line < p[2]) > 0) O[NO, ++m] = line
+    close(p[2])
+    ON[NO] = m
+    protect(O, NO, m)
+  }
+}
+
+# repair(): replaces each path that moved with its new home (ONCE_HOMES) in the lesson lines, never in their from
+# or until field, and in the other instruction files, never inside a DO NOT EDIT block. A gone path with no clear
+# home is reported instead.
+function repair(   n, i, f, j, k, nl) {
+  if (!NHOME) return
+  n = our_files()
+  for (i = 1; i <= n; i++) {
+    f = FILES[i]
+    for (j = 1; j <= LN[f]; j++) {
+      if (!ID[f, j]) continue
+      nl = fix_line(L[f, j], 1, "L" ID[f, j], "L" ID[f, j], "L" ID[f, j] ": ")
+      if (nl != L[f, j]) { L[f, j] = nl; CHANGED[f] = 1 }
+    }
+  }
+  for (k = 1; k <= NO; k++) for (j = 1; j <= ON[k]; j++) {
+    if (PROT[k, j]) continue
+    nl = fix_line(O[k, j], 0, OS[k] " line " j, OS[k] ":" j, OS[k] " line " j ": ")
+    if (nl != O[k, j]) { O[k, j] = nl; OCH[k] = 1 }
+  }
+}
+
+# fix_line(line, lesson, where, ref, label): the line with each moved path replaced by its new home.
+function fix_line(line, lesson, where, ref, label,   n, i, t, h, out, key) {
+  n = path_tokens(line, lesson)
+  out = line
+  for (i = n; i >= 1; i--) {
+    t = TK[i]
+    if (!(t in HOME)) continue
+    h = HOME[t]
+    if (h == "" || scrub(h) != h) { gone_path(where, ref, t); continue }
+    out = substr(out, 1, TS[i] - 1) h substr(out, TS[i] + length(t))
+    key = label t " is now " h
+    if (!(key in FIXNOTE)) { FIXNOTE[key] = 1; FIX[++NFIX] = key }
+  }
+  return out
+}
+
+# gone_path(where, ref, path): a path that is gone with no clear new home. Reported once per session.
+function gone_path(where, ref, path,   key) {
+  key = hash(where " " path)
+  if ((key in LOSTDONE) || (key in LOSTSEEN)) return
+  LOSTDONE[key] = 1
+  NLOST++
+  LOSTKEY[NLOST] = key
+  if (NLOST <= 5) LOST = LOST (LOST == "" ? "" : "; ") where " names " path
+  if (NLOST == 1) LOSTREF = ref
+}
+
+# sweep(): deletes every lesson whose until is met (MET, from the hook), and keeps what happened, in words.
+function sweep(   n, i, f, j, id) {
+  n = our_files()
+  for (i = 1; i <= n; i++) {
+    f = FILES[i]
+    for (j = 1; j <= LN[f]; j++) {
+      id = ID[f, j]
+      if (!id || GONE[f, j] || !(id in MET)) continue
+      GONE[f, j] = 1
+      CHANGED[f] = 1
+      delete SEEN[f, norm(rule_of(L[f, j]))]
+      SWEPT[id] = 1
+      NENDED++
+      ENDNOTE[++NEND] = "L" id " ended: " until_reason(lesson_field(L[f, j], "until"))
+      print "forget\tL" id
+    }
+  }
+}
+
+# save_others(): writes the new version of each instruction file that is not ours and changed, line for line as it
+# was except the lines repaired or ended, and with no newline added at its end when it had none.
+function save_others(   k, j, last, path) {
+  if (ENVIRON["ONCE_NEW"] == "") return
+  for (k = 1; k <= NO; k++) {
+    if (!OCH[k]) continue
+    path = ENVIRON["ONCE_NEW"] "/other-" k
+    last = 0
+    for (j = ON[k]; j >= 1 && !last; j--) if (!ODEL[k, j]) last = j
+    printf "" > path
+    for (j = 1; j <= ON[k]; j++) {
+      if (ODEL[k, j]) continue
+      if (j == last && ONOEOL[k]) printf "%s", O[k, j] > path
+      else print O[k, j] > path
+    }
+    close(path)
+    print "other\t" k "\t" OS[k]
+  }
+}
+
 function add_line(f, line, id) {
   LN[f]++
   L[f, LN[f]] = line
@@ -243,6 +381,7 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
     return
   }
   applies = SCOPE_TEXT
+  until = until_file(until)
   key = norm(rule)
   TURN = TURN " " rule " " why
   NOTED++
@@ -253,7 +392,7 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
     return
   }
   from = from_field(who, when)
-  line = "- [L" next_id "] " rule " | why: " why " | from: " from " | applies: " applies " | until: " (until == "" ? "not set" : until)
+  line = "- [L" next_id "] " rule " | why: " why " | from: " from " | applies: " applies " | until: " until
   if (stp != "") { line = line " | stop: " stp; STOPPED = 1 }
   add_line(f, line, next_id)
   KEPT[f] = join(KEPT[f], "L" next_id)
@@ -303,15 +442,38 @@ function from_field(who, when,   g) {
   return who ", " when " (noted " TODAY ")"
 }
 
-# file_ended(i): Ended: L<id> deletes that lesson, in whichever file it is. Ended: with quoted words is for later
-# steps.
-function file_ended(i,   t, id, f, n, hit) {
-  t = E[i]
-  gsub(/[ *`]/, "", t)
-  sub(/^\[/, "", t)
-  sub(/\]$/, "", t)
-  if (t !~ /^[Ll][0-9]+$/) return
-  id = substr(t, 2) + 0
+# until_file(u): the until field of a lesson being filed. A merged condition gets the target branch the hook
+# found. When the branch is not one whose tip is outside the target (it does not exist, it is the target, or it is
+# in the target already), or without git, code can't tell when the merge happens: it is kept as said.
+function until_file(u,   t) {
+  t = until_parse(u)
+  if (UK != "merged") return t
+  if (TARGET == "" || UA == TARGET || !(UA in OPEN)) return "said " UA " is merged"
+  return "merged " UA " into " TARGET
+}
+
+# file_ended(i): one Ended: line. "L<id>", or several ids with commas, deletes those lessons wherever they are.
+# "<file>:<line>" deletes that line of an instruction file, or the lesson on it. Words in quotes delete the one
+# lesson or line that holds them, compared ignoring case, spacing and markdown marks; words that match no line,
+# or more than one, keep Claude going with what was found.
+function file_ended(i,   t, ids, n, k, w, ref) {
+  t = unwrap(E[i])
+  if (match(t, /^\[?[Ll][0-9]+\]?(( *, *| +and +)\[?[Ll][0-9]+\]?)*/) && substr(t, RLENGTH + 1, 1) !~ /[A-Za-z0-9]/) {
+    ids = substr(t, 1, RLENGTH)
+    gsub(/[^Ll0-9]+/, " ", ids)
+    gsub(/[Ll]/, "", ids)
+    n = split(ids, w, " ")
+    for (k = 1; k <= n; k++) if (w[k] != "") end_id(w[k] + 0)
+    return
+  }
+  ref = t
+  gsub(/[`*]/, "", ref)
+  if (match(ref, /^(\.\/)?[A-Za-z0-9._\/-]+[.]md(:| line )[0-9]+$/)) { end_at(ref); return }
+  end_words(t)
+}
+
+function end_id(id,   f, n, hit) {
+  if (id in SWEPT) return
   hit = 0
   for (f in LN) for (n = 1; n <= LN[f]; n++) if (ID[f, n] == id && !GONE[f, n]) {
     GONE[f, n] = 1
@@ -319,8 +481,89 @@ function file_ended(i,   t, id, f, n, hit) {
     hit = 1
     delete SEEN[f, norm(rule_of(L[f, n]))]
   }
-  if (hit) { ENDED = join(ENDED, "L" id); print "forget\tL" id }
+  if (hit) { ENDED = join(ENDED, "L" id); NENDED++; print "forget\tL" id }
   else TELL = TELL " once has no lesson L" id " to end; check the id in .claude/rules/ and .claude/once/moments.md."
+}
+
+# end_at(ref): Ended: <file>:<line>.
+function end_at(ref,   f, ln, k, n, i) {
+  ln = ref
+  sub(/^.*(:| line )/, "", ln)
+  f = substr(ref, 1, length(ref) - length(ln))
+  sub(/(:| line )$/, "", f)
+  sub(/^\.\//, "", f)
+  ln += 0
+  n = our_files()
+  for (i = 1; i <= n; i++) {
+    if (shown_name(FILES[i]) != f) continue
+    if (ln >= 1 && ln <= LN[FILES[i]] && ID[FILES[i], ln] && !GONE[FILES[i], ln]) end_id(ID[FILES[i], ln])
+    else TELL = TELL " Line " ln " of " f " holds no lesson; end a lesson by its id: Ended: L<id> | why: ..."
+    return
+  }
+  for (k = 1; k <= NO; k++) {
+    if (OS[k] != f) continue
+    if (ln < 1 || ln > ON[k] || ODEL[k, ln] || O[k, ln] ~ /^[ \t\r]*$/)
+      TELL = TELL " " f " has no line " ln " with text; check the line number, or quote five to eight words from the line instead."
+    else end_line(k, ln)
+    return
+  }
+  TELL = TELL " once found no instruction file " f "; it ends lines in CLAUDE.md, .claude/CLAUDE.md and .claude/rules/."
+}
+
+# end_line(k, j): deletes line j of the k-th instruction file, unless it sits in a DO NOT EDIT block.
+function end_line(k, j) {
+  if (PROT[k, j]) { protected_line(k, j); return }
+  ODEL[k, j] = 1
+  OCH[k] = 1
+  REMOVED = part(REMOVED, "removed " OS[k] " line " j)
+}
+
+function protected_line(k, j,   s) {
+  s = OS[k] " line " j " is in a block marked DO NOT EDIT, so once left it as it is"
+  PROTNOTE = part(PROTNOTE, s)
+  TELL = TELL " " s ". Tell the user; only they can change that block."
+}
+
+# end_words(t): Ended: "<words copied from the line>".
+function end_words(t,   q, nq, n, i, f, j, k, m, list, hk, hj, hid) {
+  q = unwrap(straight(t))
+  nq = qnorm(q)
+  if (nq == "") return
+  m = 0
+  list = ""
+  n = our_files()
+  for (i = 1; i <= n; i++) {
+    f = FILES[i]
+    for (j = 1; j <= LN[f]; j++) {
+      if (!ID[f, j] || GONE[f, j] || !index(qnorm(rule_of(L[f, j])), nq)) continue
+      m++
+      hid = ID[f, j]
+      hk = 0
+      list = join(list, "L" hid)
+    }
+  }
+  for (k = 1; k <= NO; k++) for (j = 1; j <= ON[k]; j++) {
+    if (ODEL[k, j] || !index(qnorm(O[k, j]), nq)) continue
+    m++
+    hk = k
+    hj = j
+    list = join(list, OS[k] ":" j)
+  }
+  if (m == 1 && hk) end_line(hk, hj)
+  else if (m == 1) end_id(hid)
+  else if (m == 0)
+    TELL = TELL " once found no line with the words \"" q "\" in CLAUDE.md, .claude/rules/ or the lessons. Copy five to eight words" \
+      " from the line exactly, or write Ended: <file>:<line> | why: ..."
+  else
+    TELL = TELL " The words \"" q "\" match " m " lines (" list "), so once ended none. Quote more of the one you mean, or write" \
+      " Ended: <file>:<line> | why: ..."
+}
+
+# straight(s): curly quotes made straight.
+function straight(s,   c, i, p) {
+  split("\342\200\234 \342\200\235 \342\200\230 \342\200\231", c, " ")
+  for (i = 1; i <= 4; i++) while ((p = index(s, c[i])) > 0) s = substr(s, 1, p - 1) (i <= 2 ? "\"" : "'") substr(s, p + 3)
+  return s
 }
 
 # save(f): writes the new version of a changed file into ONCE_NEW, scrubbed line by line. A new file gets its
@@ -389,10 +632,21 @@ function kept(f) {
   return "kept " KEPT[f] " in " shown_name(f) " (loaded only for " FM[f] ")"
 }
 
-# report(): the receipt for the user, and the message that keeps Claude going when something needs its answer.
-function report(   r, msg, block, missing, i, all) {
+# report(): the receipt for the user, and the message that keeps Claude going when something needs its answer. At
+# session start: notes for Claude to pass on, and a log line.
+function report(   r, msg, block, missing, i, all, lost) {
+  if (NLOST)
+    lost = "These instructions name a path that is gone, and once can't tell where it went: " LOST ". If the instruction" \
+      " still holds, write Noted: <the instruction with the right path> | why: <the reason> | applies: <where> | replaces: " \
+      LOSTREF ". If it no longer applies, write Ended: " LOSTREF " | why: <what happened>." \
+      (NLOST > 1 ? " Do the same for each one, with its own file:line or lesson id." : "")
   if (START) {
-    if (MOVED != "") print "log\tSessionStart: moved " MOVED
+    for (i = 1; i <= NEND; i++) print "note\t" scrub(ENDNOTE[i] ", so that lesson no longer applies.")
+    for (i = 1; i <= NFIX; i++) print "note\t" scrub(FIX[i] ".")
+    if (lost != "") print "note\t" scrub(lost)
+    for (i = 1; i <= NLOST; i++) print "lostseen\t" LOSTKEY[i]
+    printf "log\tSessionStart: moved %s; ended by until %d; paths repaired %d; paths gone %d\n", (MOVED == "" ? "none" : MOVED),
+      NEND, NFIX, NLOST
     return
   }
   r = kept("once.md")
@@ -404,6 +658,11 @@ function report(   r, msg, block, missing, i, all) {
   if (ARMED != "") r = part(r, "added a stop to " ARMED " (it refuses that action from now on)")
   if (SAME != "") r = part(r, "already kept as " SAME)
   if (ENDED != "") r = part(r, "ended " ENDED)
+  for (i = 1; i <= NEND; i++) { r = part(r, ENDNOTE[i]); print "notice\t" scrub(ENDNOTE[i] ", so that lesson no longer applies.") }
+  for (i = 1; i <= NFIX; i++) { r = part(r, FIX[i]); print "notice\t" scrub(FIX[i] ".") }
+  if (REMOVED != "") r = part(r, REMOVED)
+  if (PROTNOTE != "") r = part(r, PROTNOTE)
+  if (NLOST) r = part(r, "gone with no clear new home: " LOST)
   if (NDROP) r = part(r, "left out " NDROP " lesson" (NDROP > 1 ? "s" : "") " (a secret value, no why, or a path it can't use)")
   msg = TELL
   missing = unnamed(ENVIRON["ONCE_NAMES"])
@@ -414,12 +673,16 @@ function report(   r, msg, block, missing, i, all) {
     msg = msg " The user's last message may hold something to keep for later sessions. If it does, reply with only the Noted: line or lines of the once protocol. If it does not, reply with only: Nothing to keep."
   else if (ENVIRON["ONCE_REPEAT"] == "yes" && NOTED && !STOPPED)
     msg = msg " The user had to say this rule again because it was broken. If it forbids edits to some files or a command, write the same Noted: line again with a stop: stop: block path <glob> or stop: block cmd <start of command>. If it forbids neither, reply with only: Nothing to keep."
+  if (lost != "") msg = msg " " lost
   sub(/^ /, "", msg)
   block = (msg != "" && ENVIRON["ONCE_AGAIN"] != "true")
   if (block) print "block\t" scrub(msg (r != "" ? " (So far once " r ".)" : ""))
   else if (r != "") print "json\t{\"systemMessage\":" json_str(scrub("once " r)) "}"
-  printf "log\tStop: kept %s; moved %s; ended %s; left out %d; already kept %s; stop added %s; said again %s; lasting flag %s; repeat flag %s; kept going %s\n",
-    (all == "" ? "none" : all), (MOVED == "" ? "none" : MOVED), (ENDED == "" ? "none" : ENDED), NDROP,
-    (SAME == "" ? "none" : SAME), (ARMED == "" ? "none" : ARMED), (SAIDIDS == "" ? "none" : SAIDIDS),
-    (ENVIRON["ONCE_LASTING"] == "yes" ? "yes" : "no"), (ENVIRON["ONCE_REPEAT"] == "yes" ? "yes" : "no"), (block ? "yes" : "no")
+  if (block) for (i = 1; i <= NLOST; i++) print "lostseen\t" LOSTKEY[i]
+  printf "log\tStop: kept %s; moved %s; ended %s; ended by until %d; paths repaired %d; paths gone %d; lines removed %s; " \
+    "left out %d; already kept %s; stop added %s; said again %s; lasting flag %s; repeat flag %s; kept going %s\n",
+    (all == "" ? "none" : all), (MOVED == "" ? "none" : MOVED), (ENDED == "" ? "none" : ENDED), NEND, NFIX, NLOST,
+    (REMOVED == "" ? "none" : REMOVED), NDROP, (SAME == "" ? "none" : SAME), (ARMED == "" ? "none" : ARMED),
+    (SAIDIDS == "" ? "none" : SAIDIDS), (ENVIRON["ONCE_LASTING"] == "yes" ? "yes" : "no"),
+    (ENVIRON["ONCE_REPEAT"] == "yes" ? "yes" : "no"), (block ? "yes" : "no")
 }

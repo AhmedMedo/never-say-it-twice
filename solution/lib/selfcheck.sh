@@ -5,8 +5,9 @@
 #   no awk reads JSON correctly                      plugin off until the session ends; a single line gives the
 #                                                    reason, and nothing is written
 #   the project's .claude/ folder can't be written   the same
-#   git missing, or the project is no git work tree  on; a moved file is searched for among the files on disk,
-#                                                    and a "merged" condition is kept as "said" (off=git-history)
+#   git missing, or the project is no git work tree  on; a file named in the instructions that moved is not
+#                                                    repaired, and a "merged" condition is kept as "said"
+#                                                    (off=git-history)
 #   the system temp folder can't be used             scratch goes under .claude/once/tmp/
 #   mktemp or cksum missing                          a built-in fallback (lib/base.sh)
 #

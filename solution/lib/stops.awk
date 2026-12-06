@@ -5,7 +5,8 @@
 #         the stop's words (lib/lessons.awk splits the line the way the shell would).
 #   file  the project-relative path of the file Claude is about to edit or write. A path stop matches when the path
 #         is under one of its globs.
-# Every lesson file is read: once.md, the path files and moments.md. A lesson whose until is met stops nothing.
+# Every lesson file is read: once.md, the path files and moments.md. A lesson whose until is met stops nothing: a
+# date is checked here, and the hook lists in ONCE_MET the lessons whose other conditions are met now.
 # block refuses every time. check refuses once per session for the same action (the lesson's id and a checksum of
 # the command or path, kept in the session's scratch file ONCE_HELD), then lets it through.
 # Output, one tab-separated line each:
@@ -14,7 +15,7 @@
 #   held <key>          add this key to ONCE_HELD (check)
 #   hit L<n>            count a deny for this lesson in state
 #   log <words>         for the debug log: ids only
-# Environment: ONCE_MATCH, ONCE_TOOL, ONCE_TODAY, ONCE_FILES, ONCE_RULESDIR, ONCE_DIR, ONCE_HELD, ONCE_STATE.
+# Environment: ONCE_MATCH, ONCE_TOOL, ONCE_TODAY, ONCE_FILES, ONCE_RULESDIR, ONCE_DIR, ONCE_HELD, ONCE_STATE, ONCE_MET.
 
 BEGIN {
   MODE = ENVIRON["ONCE_MATCH"]
@@ -62,7 +63,7 @@ function scan(path,   line, id, stp, k, action, key) {
     if (!(id = lesson_id(line)) || (id in DONE)) continue
     stp = lesson_field(line, "stop")
     if (stp == "" || !stop_parse(stp)) continue
-    if (until_met(lesson_field(line, "until"), TODAY)) { MET = join(MET, "L" id); continue }
+    if (until_met(lesson_field(line, "until"), TODAY, id)) { MET = join(MET, "L" id); continue }
     action = ""
     if (STOP_KIND == "cmd" && MODE == "bash") { if ((k = starts_cmd(STOP_ARG))) action = PART[k] }
     else if (STOP_KIND == "path" && MODE == "file" && in_globs(SUBJ, STOP_ARG)) action = SUBJ

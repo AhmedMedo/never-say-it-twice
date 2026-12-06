@@ -123,28 +123,35 @@ once_dest() {
 }
 
 # once_file <stop|start>: files the reply in ONCE_REPLY (empty at session start) with lib/stop.awk, under the
-# lock, moves each lesson file it changed into place, and keeps the counters in state. The caller sets ONCE_AGAIN,
-# ONCE_LASTING, ONCE_REPEAT, ONCE_NAMES and ONCE_GITNAME for a reply. Sets ONCE_BLOCK, ONCE_JSON and
-# ONCE_LOGLINE. Fails, writing nothing, when the lesson files are busy or the filing step fails.
+# lock, after the sweep's look-ups (lib/endings.sh): the lessons whose until is met, and the paths in the
+# instruction files that are gone. Moves each file it changed into place, and keeps the counters in state. The
+# caller sets ONCE_AGAIN, ONCE_LASTING, ONCE_REPEAT, ONCE_NAMES, ONCE_GITNAME, ONCE_TARGET and ONCE_OPEN for a
+# reply. Sets ONCE_BLOCK, ONCE_JSON, ONCE_LOGLINE and ONCE_NOTES (lines for Claude at session start), and adds the
+# lines for Claude's next prompt to the session's notice file. Fails, writing nothing, when the lesson files are
+# busy or the filing step fails.
 once_file() {
-  ONCE_BLOCK= ONCE_JSON= ONCE_LOGLINE=
+  ONCE_BLOCK= ONCE_JSON= ONCE_LOGLINE= ONCE_NOTES=
   mkdir -p "$ONCE_DIR" 2>/dev/null && once_gitignore
   once_lock "$ONCE_DIR" || { ONCE_LOGLINE="$1: the lesson files are busy, nothing filed"; return 1; }
   _nd=$ONCE_DIR/.new.$$
   rm -rf "$_nd"
   if ! mkdir "$_nd" 2>/dev/null; then once_unlock; return 1; fi
+  once_until_met
+  once_others
+  once_stale
   once_path_files
   _out=$(printf '%s\n' "${ONCE_REPLY:-}" | ONCE_MODE=$1 ONCE_TODAY=$(date +%Y-%m-%d) ONCE_NEXT=$(once_state_get next) \
     ONCE_GITNAME=${ONCE_GITNAME:-} ONCE_RULESDIR=$ONCE_PROJECT/.claude/rules ONCE_DIR=$ONCE_DIR ONCE_FILES=$ONCE_FILES \
     ONCE_NEW=$_nd ONCE_LASTING=${ONCE_LASTING:-} ONCE_REPEAT=${ONCE_REPEAT:-} ONCE_NAMES=${ONCE_NAMES:-} \
-    ONCE_AGAIN=${ONCE_AGAIN:-} \
+    ONCE_AGAIN=${ONCE_AGAIN:-} ONCE_OTHERS=$ONCE_OTHERS ONCE_MET=$ONCE_MET ONCE_HOMES=$ONCE_HOMES \
+    ONCE_LOSTSEEN=$(cat "$ONCE_SESSION_DIR/lostseen" 2>/dev/null) ONCE_TARGET=${ONCE_TARGET:-} ONCE_OPEN=${ONCE_OPEN:-} \
     $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/lessons.awk" -f "$ONCE_ROOT/lib/stop.awk" 2>/dev/null) || {
     rm -rf "$_nd"
     once_unlock
     return 1
   }
   _tab=$(printf '\t')
-  _said= _forget=
+  _said= _forget= _ended=0 _notice= _seen=
   _ifs=$IFS
   set -f
   IFS='
@@ -156,8 +163,25 @@ once_file() {
         _n=${_l#write"$_tab"}
         _d=$(once_dest "$_n") && [ -s "$_nd/$_n" ] && mkdir -p "${_d%/*}" && mv -f "$_nd/$_n" "$_d" ;;
       "remove$_tab"*) _d=$(once_dest "${_l#remove"$_tab"}") && rm -f "$_d" ;;
+      "other$_tab"*)
+        _k=${_l#other"$_tab"}
+        _n=${_k#*"$_tab"}
+        _k=${_k%%"$_tab"*}
+        case $_k in '' | *[!0-9]*) continue ;; esac
+        # The usual IFS for this call: ONCE_AWK may be two words, such as "busybox awk".
+        IFS=$_ifs
+        _d=$(once_other_path "$_k" "$_n") && [ -f "$_nd/other-$_k" ] && once_rewrite "$_d" <"$_nd/other-$_k"
+        IFS='
+' ;;
       "said${_tab}L"*) _said="$_said ${_l#said"$_tab"}" ;;
       "forget${_tab}L"*) _forget="$_forget ${_l#forget"$_tab"}" ;;
+      "ended$_tab"*) case ${_l#ended"$_tab"} in '' | *[!0-9]*) ;; *) _ended=${_l#ended"$_tab"} ;; esac ;;
+      "lostseen$_tab"*) _seen="$_seen${_l#lostseen"$_tab"}
+" ;;
+      "note$_tab"*) ONCE_NOTES="$ONCE_NOTES- ${_l#note"$_tab"}
+" ;;
+      "notice$_tab"*) _notice="$_notice- ${_l#notice"$_tab"}
+" ;;
       "block$_tab"*) ONCE_BLOCK=${_l#block"$_tab"} ;;
       "json$_tab"*) ONCE_JSON=${_l#json"$_tab"} ;;
       "log$_tab"*) ONCE_LOGLINE=${_l#log"$_tab"} ;;
@@ -171,6 +195,13 @@ once_file() {
     once_state_del "said $_i"
     once_state_del "denied $_i"
   done
+  if [ "$_ended" -gt 0 ]; then
+    _c=$(once_state_get ended)
+    case $_c in '' | *[!0-9]*) _c=0 ;; esac
+    once_state_set ended $((_c + _ended))
+  fi
+  [ -n "$_seen" ] && printf '%s' "$_seen" >>"$ONCE_SESSION_DIR/lostseen" 2>/dev/null
+  [ -n "$_notice" ] && printf '%s' "$_notice" >>"$ONCE_SESSION_DIR/notice" 2>/dev/null
   rm -rf "$_nd"
   once_unlock
   return 0
@@ -196,7 +227,8 @@ once_said() {
 once_stops() {
   ONCE_STOPLOG=
   _today=$(date +%Y-%m-%d)
-  _out=$(printf '%s\n' "$3" | ONCE_MATCH=$1 ONCE_TOOL=$2 ONCE_TODAY=$_today ONCE_FILES=$ONCE_FILES \
+  once_until_met
+  _out=$(printf '%s\n' "$3" | ONCE_MATCH=$1 ONCE_TOOL=$2 ONCE_TODAY=$_today ONCE_FILES=$ONCE_FILES ONCE_MET=$ONCE_MET \
     ONCE_RULESDIR=$ONCE_PROJECT/.claude/rules ONCE_DIR=$ONCE_DIR ONCE_HELD=$ONCE_SESSION_DIR/held \
     ONCE_STATE=$ONCE_DIR/state $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/lessons.awk" \
     -f "$ONCE_ROOT/lib/stops.awk" 2>/dev/null) || { ONCE_STOPLOG="the stop check failed"; return 1; }

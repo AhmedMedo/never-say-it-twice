@@ -5,7 +5,8 @@
 # Stop, or to refuse a tool call that a lesson's stop forbids.
 
 ONCE_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd) || exit 0
-for _f in base.sh selfcheck.sh json.awk scrub.awk lessons.awk stop.awk match.awk flags.awk stops.awk related.awk; do
+for _f in base.sh selfcheck.sh endings.sh json.awk scrub.awk lessons.awk stop.awk match.awk flags.awk stops.awk \
+  related.awk until.awk stale.awk; do
   if [ ! -r "$ONCE_ROOT/lib/$_f" ]; then
     [ "${1:-}" = doctor ] || cat >/dev/null 2>&1
     exit 0
@@ -15,10 +16,12 @@ LC_ALL=C
 export LC_ALL
 . "$ONCE_ROOT/lib/base.sh"
 . "$ONCE_ROOT/lib/selfcheck.sh"
+. "$ONCE_ROOT/lib/endings.sh"
 
-# session_start: runs the self-check and puts the protocol in Claude's context, with today's date filled in.
-# Claude Code adds plain stdout on SessionStart to the context. The text opens with <once>, so it is never
-# taken for JSON output.
+# session_start: runs the self-check, sweeps (the lessons whose until is met end, and paths that moved are repaired
+# in the instruction files), and puts the protocol in Claude's context, with today's date filled in, then what the
+# sweep changed. Claude Code adds plain stdout on SessionStart to the context. The text opens with <once>, so it is
+# never taken for JSON output.
 session_start() {
   once_selfcheck
   if [ "$ONCE_ACTIVE" != yes ]; then
@@ -31,14 +34,17 @@ session_start() {
   once_save_check
   # After a compaction the lessons shown so far are gone from the context, so each may be shown once more.
   [ "$(json_get source)" = compact ] && rm -f "$ONCE_SESSION_DIR/shown"
-  # A lesson an earlier version kept in the wrong file moves to the right one, with its id.
+  # The sweep. A lesson an earlier version kept in the wrong file also moves to the right one, with its id.
   ONCE_REPLY=
   once_file start && [ -n "$ONCE_LOGLINE" ] && log "$ONCE_LOGLINE"
   text=$(ONCE_TODAY=$(date +%Y-%m-%d) $ONCE_AWK '{ gsub(/<today>/, ENVIRON["ONCE_TODAY"]); print }' "$ONCE_ROOT/lib/protocol.md" 2>/dev/null) || return 0
   [ -n "$text" ] || return 0
   printf '%s\n' "$text"
   if [ "$ONCE_GIT" = no ]; then
-    printf '<once>\nThis project is not a git work tree, or git is missing, so once finds moved files by searching the files on disk and keeps a "merged" condition as "said". Tell the user this once.\n</once>\n'
+    printf '<once>\nThis project is not a git work tree, or git is missing, so once can'"'"'t tell when a file named in the instructions has moved, and keeps a "merged" condition as "said". Tell the user this once.\n</once>\n'
+  fi
+  if [ -n "$ONCE_NOTES" ]; then
+    printf '<once>\nThe once plugin changed these at the start of this session. A lesson that ended no longer applies, even if you saw it in a rules file:\n%sTell the user in one short line.\n</once>\n' "$ONCE_NOTES"
   fi
   log "SessionStart: printed the protocol (${#text} characters); $(once_check_line)"
 }
@@ -67,6 +73,7 @@ prompt_submit() {
   _out=$(printf '%s\n' "$_prompt" | $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/flags.awk" 2>/dev/null)
   _lasting=no
   _repeat=no
+  _happened=no
   _related=
   _names=
   _ifs=$IFS
@@ -77,11 +84,34 @@ prompt_submit() {
     case $_l in
       lasting) _lasting=yes ;;
       repeat) _repeat=yes ;;
+      happened) _happened=yes ;;
       "env "*) _names="$_names${_names:+, }${_l#env }" ;;
     esac
   done
   IFS=$_ifs
   set +f
+  # What the sweep at the end of the last turn changed, for Claude: it may still have the old lines in context.
+  _notice=$(cat "$ONCE_SESSION_DIR/notice" 2>/dev/null)
+  rm -f "$ONCE_SESSION_DIR/notice"
+  _ended=
+  _endlog=
+  if [ "$_happened" = yes ]; then
+    _list=$(once_until_list)
+    _tab=$(printf '\t')
+    _ifs=$IFS
+    set -f
+    IFS='
+'
+    for _l in $_list; do
+      case $_l in
+        "text$_tab"*) _ended="$_ended${_l#text"$_tab"}
+" ;;
+        "log$_tab"*) _endlog="; ${_l#log"$_tab"}" ;;
+      esac
+    done
+    IFS=$_ifs
+    set +f
+  fi
   once_take "$(printf '%s\n' "$_prompt" | once_match prompt)"
   _rellog=
   if [ "$_repeat" = yes ]; then
@@ -104,7 +134,7 @@ prompt_submit() {
   _prompt=
   _flag=no
   [ "$_lasting" = yes ] || [ "$_repeat" = yes ] || [ -n "$_names" ] && _flag=yes
-  if [ "$_flag" = no ] && [ -z "$ONCE_TEXT" ]; then
+  if [ "$_flag" = no ] && [ -z "$ONCE_TEXT" ] && [ -z "$_notice" ] && [ -z "$_ended" ]; then
     log "UserPromptSubmit: no flag; $ONCE_LOGLINE"
     return 0
   fi
@@ -114,6 +144,11 @@ prompt_submit() {
     [ "$_repeat" = yes ] && printf 'repeat\n' | once_write "$ONCE_SESSION_DIR/repeat"
   fi
   printf '<once>\n'
+  [ -n "$_notice" ] && printf 'Since your last reply, the once plugin changed these. A lesson that ended no longer applies, even if you saw it earlier in this session:\n%s\n' "$_notice"
+  if [ -n "$_ended" ]; then
+    printf '%s\n' "The user's message may say that something has happened. These lessons end on an event. If the message fulfils one, end your reply with Ended: L<id> | why: <what happened>, one line per lesson; if it fulfils none, leave them:"
+    printf '%s' "$_ended"
+  fi
   if [ "$_repeat" = yes ]; then
     printf '%s\n' "The user may be saying a rule again because it was broken. If so, end your reply with a Noted: line for that rule with a stop, so the once plugin refuses the action from now on: stop: block path <glob> for edits to files, stop: block cmd <start of command> for a command. Do this even when the rule is already written. When it is a line of CLAUDE.md or a rules file, the new lesson guards that line: for its rule, write the file name and five to eight words copied from the line, in quotes, instead of restating it. When it is one of the lessons below, write that lesson's rule and applies again, in the same words, with the stop. If the message repeats no rule, end your reply with the words: Nothing to keep."
     [ -n "$_related" ] && printf '%s' "$_related"
@@ -123,7 +158,7 @@ prompt_submit() {
   [ -n "$_names" ] && printf '%s\n' "The user's message holds the value of $_names from the project's .env files. Never write that value. If it is worth keeping, end your reply with a Noted: line that names $_names instead of the value; if not, end it with the words: Nothing to keep."
   [ -n "$ONCE_TEXT" ] && printf '%s' "$ONCE_TEXT"
   printf '</once>\n'
-  log "UserPromptSubmit: lasting flag $_flag (lasting words: $_lasting; repeat words: $_repeat; .env names: ${_names:-none}); $ONCE_LOGLINE$_rellog"
+  log "UserPromptSubmit: lasting flag $_flag (lasting words: $_lasting; repeat words: $_repeat; happened words: $_happened; .env names: ${_names:-none}); $ONCE_LOGLINE$_rellog$_endlog"
 }
 
 # pre_tool: before Claude edits or writes a file in the project, or runs a command, first checks the lessons'
@@ -182,6 +217,9 @@ stop() {
   ONCE_REPEAT=no
   [ -f "$ONCE_SESSION_DIR/repeat" ] && ONCE_REPEAT=yes
   ONCE_LASTING=$_flag ONCE_NAMES=$_names
+  # A merged condition is filed with its target branch; git is asked only when the reply may hold one.
+  ONCE_TARGET= ONCE_OPEN=
+  case $ONCE_REPLY in *[Mm][Ee][Rr][Gg][Ee]*) once_branches ;; esac
   if ! once_file stop; then
     log "${ONCE_LOGLINE:-Stop: the filing step failed, nothing written}"
     return 0

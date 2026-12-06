@@ -139,7 +139,8 @@ start u
 run 'git commit -m wip'
 ok "a new session holds it again" denied
 
-# until: an ended lesson stops nothing. A date counts as met on that day; the conditions step 4 adds still hold.
+# until: an ended lesson stops nothing. A date counts as met on that day. A merged condition on a branch that
+# does not exist is kept as said, and holds until Ended:.
 project until
 start
 stop 'Noted: Leave old/ alone for the audit | why: auditors read it as it is | until: date 2020-01-01 | stop: block path old/**\nNoted: Leave new/ alone for the audit | why: auditors read it as it is | until: date 2099-12-31 | stop: block path new/**\nNoted: Leave today/ alone | why: a b c | until: date '"$today"' | stop: block path today/**\nNoted: Leave pricing/ alone until the redesign | why: it is being rebuilt | until: merged redesign | stop: block path pricing/**'
@@ -150,7 +151,8 @@ ok "control: the date is today: met, passes" passed
 edit Edit "$P/new/a.js"
 ok "a date still to come: refused" denied
 edit Edit "$P/pricing/a.html"
-ok "a condition this step can't check yet still holds" denied
+ok "a said condition still holds" denied
+ok "it is kept as said" has "$(lessons)" 'until: said redesign is merged | stop: block path pricing/**'
 stop 'Ended: L2'
 edit Edit "$P/new/a.js"
 ok "control: after Ended: the same file passes" passed
