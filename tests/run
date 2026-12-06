@@ -1,0 +1,49 @@
+#!/bin/sh
+# tests/run [test file ...]: runs the unit tests once per shell and awk found on this machine, one cell per pair.
+# Shells tried: sh, dash, bash, busybox sh. Awks tried: awk, mawk, original-awk, nawk, gawk --posix, busybox awk.
+# Each cell forces its awk with ONCE_TRY_AWK, and the tests check that the hook really used that shell and awk.
+cd "$(dirname -- "$0")/.." || exit 2
+[ $# -gt 0 ] || set -- tests/*.test.sh
+nl='
+'
+shells=
+awks=
+for s in sh dash bash; do command -v "$s" >/dev/null 2>&1 && shells=$shells$s$nl; done
+busybox sh -c : 2>/dev/null && shells="${shells}busybox sh$nl"
+for a in awk mawk original-awk nawk; do command -v "$a" >/dev/null 2>&1 && awks=$awks$a$nl; done
+command -v gawk >/dev/null 2>&1 && awks="${awks}gawk --posix$nl"
+busybox awk 'BEGIN { }' 2>/dev/null && awks="${awks}busybox awk$nl"
+
+cells=0
+bad=0
+set -f
+IFS=$nl
+for s in $shells; do
+  for a in $awks; do
+    IFS=' '
+    cells=$((cells + 1))
+    line=
+    detail=
+    for f in "$@"; do
+      out=$(TEST_SH=$s ONCE_TRY_AWK=$a $s "$f" 2>&1)
+      rc=$?
+      r=$(printf '%s\n' "$out" | awk '/^RESULT / { print $2 " " $3 "/" $3 + $4 }')
+      [ -n "$r" ] || r="$(basename "$f" .test.sh) did not finish"
+      line="$line${line:+, }$r"
+      t=$(printf '%s\n' "$out" | awk '/timing:/ { sub(/^ *timing: /, ""); print }')
+      [ -z "$t" ] || line="$line ($t)"
+      if [ "$rc" -ne 0 ]; then detail="$detail$(printf '%s\n' "$out" | grep -v '^RESULT ' | grep -v 'timing:')$nl"; fi
+    done
+    if [ -n "$detail" ]; then
+      bad=$((bad + 1))
+      printf 'FAIL  %s + %s: %s\n%s' "$s" "$a" "$line" "$detail"
+    else
+      printf 'ok    %s + %s: %s\n' "$s" "$a" "$line"
+    fi
+    IFS=$nl
+  done
+done
+echo
+if [ "$cells" -eq 0 ]; then echo "no shell or awk found"; exit 2; fi
+if [ "$bad" -gt 0 ]; then echo "$bad of $cells cells failed"; exit 1; fi
+echo "all $cells cells passed"

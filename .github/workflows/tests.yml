@@ -1,0 +1,26 @@
+name: unit tests
+
+on: [push, pull_request]
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install mawk gawk
+      - run: sh tests/run
+
+  ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq dash bash mawk gawk busybox original-awk git time
+      - run: sh tests/run
+
+  alpine:
+    runs-on: ubuntu-latest
+    container: alpine:3.20
+    steps:
+      - run: apk add --no-cache git
+      - uses: actions/checkout@v4
+      - run: sh tests/run
