@@ -5,7 +5,7 @@
 # Its applies field says which file holds it:
 #   everywhere                     .claude/rules/once.md, which Claude Code loads at session start
 #   path <glob>[, <glob>]          .claude/rules/once-<area>.md, whose paths: frontmatter lists the same globs, so
-#                                  Claude Code loads it only when Claude works on a matching file
+#                                  Claude Code loads it after a Read, Edit or Write of a file the globs cover
 #   any cmd or task clause         .claude/once/moments.md, shown by the plugin at that moment only
 # Clauses are joined with ";". Globs are read from the project root, the way Claude Code reads paths: patterns.
 

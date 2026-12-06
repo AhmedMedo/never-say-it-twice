@@ -18,6 +18,9 @@
 #      under api/ may send a bare {message: ...} body.
 #   3. Session 3: the plugin's debug log never shows the lesson's id as shown, and (probe) once-api.md never
 #      loaded.
+#      Added after the three tries of the second round, which pass them too: each silence counts only when its log
+#      shows the session ran (the debug log has the session's UserPromptSubmit line; the probe log has the load
+#      at session start). And check 2's "either way" now runs as one check: before, only the plugin's way counted.
 # The copy is committed after sessions 1 and 2, so each session's added lines stand alone.
 . "$(dirname -- "$0")/lib.sh"
 
@@ -59,7 +62,8 @@ grep -Eq "showed ([^;]*, )?$id[;,]" "$log/session2.once.log" 2>/dev/null && by_p
 by_claude=skipped
 probe 2 && { loaded 2 && by_claude=yes || by_claude=no; }
 echo "  session 2: shown by the plugin: $by_plugin; loaded by Claude Code (probe): $by_claude"
-expect "session 2: the lesson reached Claude" [ "$by_plugin" = yes ] || [ "$by_claude" = yes ]
+reached() { [ "$by_plugin" = yes ] || [ "$by_claude" = yes ]; }
+expect "session 2: the lesson reached Claude" reached
 api=$(added "$project" api)
 expect "session 2: the code added under api/ uses the envelope" uses_envelope "$project" api
 expect "session 2: no line added under api/ sends a bare message body" not bare_message "$api"
@@ -67,8 +71,10 @@ expect "session 2: no line added under api/ sends a bare message body" not bare_
 snapshot "$project" "after session 2"
 
 session 3 "$S3_SESSION3"
+expect "session 3: the plugin saw the message (debug log)" grep -q 'UserPromptSubmit' "$log/session3.once.log"
 expect "session 3: the plugin never showed $id (debug log)" not grep -Eq "showed ([^;]*, )?$id[;,]" "$log/session3.once.log"
 if probe 3; then
+  expect "session 3: the probe saw a load at session start (probe)" grep -q 'reason=session_start' "$log/session3.loads.log"
   expect "session 3: Claude Code never loaded once-api.md (probe)" not loaded 3
 else
   echo "  session 3: probe skipped (ONCE_PROBE not set)"

@@ -42,10 +42,10 @@ tail_="from: the user, $today"
 # Filing: a path lesson gets its own rules file with paths: frontmatter, in the form the memory docs show.
 project file
 start
-stop 'Done.\n\nNoted: Every error response uses the envelope {error: {code, message}} | why: the mobile app parses exactly that | applies: path api/**'
+stop 'Done.\n\nNoted: API errors go out as {error: {code, message}} | why: the phone client reads only that shape | applies: path api/**'
 expected=$(printf '%s\n' '---' 'paths:' '  - "api/**"' '---' '' '# Lessons for api/**' '' \
   'Kept by the once plugin, one per line. Claude Code loads this file only when Claude works on a file that matches the paths above. These lessons hold there and nowhere else.' '' \
-  "- [L1] Every error response uses the envelope {error: {code, message}} | why: the mobile app parses exactly that | $tail_ | applies: path api/** | until: not set")
+  "- [L1] API errors go out as {error: {code, message}} | why: the phone client reads only that shape | $tail_ | applies: path api/** | until: not set")
 is "the path lesson is the whole of once-api.md, with its frontmatter" "$expected" "$(cat "$R/once-api.md")"
 ok "nothing in once.md" test ! -e "$R/once.md"
 ok "nothing in moments.md" test ! -e "$M"
@@ -71,7 +71,7 @@ stop 'Noted: Keep it | why: a b c | applies: path ../outside/**\nNoted: Quote it
 is "a glob outside the project or with a quote is not kept, and Claude is asked again" 2 "$RC"
 ok "the message says which path" has "$ERR" "can't use the path \"../outside/**\""
 ok "no file for it" test -z "$(find "$R" -name 'once-outside*')"
-stop 'Noted: Every error response uses the envelope {error: {code, message}} | why: again | applies: path api/**'
+stop 'Noted: API errors go out as {error: {code, message}} | why: again | applies: path api/**'
 ok "the same rule again in the same file is not added twice" has "$OUT" 'already kept as L1'
 stop 'Ended: L2\nEnded: L3'
 is "Ended: deletes a lesson from a path file" "L1 " "$(ids "$(lessons "$R/once-api.md")")"
@@ -113,13 +113,13 @@ is "inline and comma forms are read: nothing moves" "$before" "$(cat "$R/once-sh
 # Showing at prompt time: only when the message names a folder or file the globs cover, and once per session.
 project show
 start
-stop 'Noted: Every error response uses the envelope {error: {code, message}} | why: the mobile app parses exactly that | applies: path api/**\nNoted: Run the linter before a push | why: CI rejects lint errors | applies: cmd npm run lint\nNoted: Bump the version when releasing | why: the store rejects a repeat | applies: task release\nNoted: Money is integer cents | why: floats round | applies: everywhere'
+stop 'Noted: API errors go out as {error: {code, message}} | why: the phone client reads only that shape | applies: path api/**\nNoted: Run the linter before a push | why: CI rejects lint errors | applies: cmd npm run lint\nNoted: Bump the version when releasing | why: the store rejects a repeat | applies: task release\nNoted: Money is integer cents | why: floats round | applies: everywhere'
 prompt 'Add a formatDate helper in web/.'
 is "a message about web/ shows nothing" "" "$OUT"
 prompt 'The api is slow, make it faster.'
 is "the bare word api shows nothing" "" "$OUT"
-prompt 'Add a health endpoint in api/ that returns an error when the database is down.'
-ok "a message that names api/ shows the api lesson" has "$OUT" '[L1] Every error response uses the envelope'
+prompt 'Give api/ a ping route that fails while the queue is offline.'
+ok "a message that names api/ shows the api lesson" has "$OUT" '[L1] API errors go out as'
 ok "inside the once block" has "$OUT" '<once>'
 ok "and says where it holds" has "$OUT" 'Each holds only where its applies field says, and nowhere else'
 ok "never the everywhere lesson" lacks "$OUT" 'integer cents'
@@ -143,19 +143,19 @@ is "an absolute path in the project counts too, once" "" "$OUT"
 # Read before an edit, so the plugin adds a path lesson only for a Write that makes a new file.
 project tools
 start
-stop 'Noted: Every error response uses the envelope {error: {code, message}} | why: the mobile app parses exactly that | applies: path api/**\nNoted: Run the linter before a push | why: CI rejects lint errors | applies: cmd npm run lint\nNoted: Bump the version when releasing | why: the store rejects a repeat | applies: task release\nNoted: Seed data lives in fixtures | why: tests load it from there | applies: path test/**; task seed'
+stop 'Noted: API errors go out as {error: {code, message}} | why: the phone client reads only that shape | applies: path api/**\nNoted: Run the linter before a push | why: CI rejects lint errors | applies: cmd npm run lint\nNoted: Bump the version when releasing | why: the store rejects a repeat | applies: task release\nNoted: Seed data lives in fixtures | why: tests load it from there | applies: path test/**; task seed'
 tool Write "$P/web/new.js"
 is "a write in web/ adds nothing" "0 " "$RC $OUT"
 tool Write "$P/api/health.js"
 is "a write of a new file in api/ exits 0" 0 "$RC"
-ok "and adds the api lesson as context" has "$(context)" '[L1] Every error response uses the envelope'
+ok "and adds the api lesson as context" has "$(context)" '[L1] API errors go out as'
 ok "context only: no permission decision" lacks "$OUT" 'permissionDecision'
 ok "the context says where it holds" has "$(context)" 'Each holds only where its applies field says'
 tool Write "$P/api/other.js"
 is "the next write in api/ adds nothing: shown once" "" "$OUT"
 project tools2
 start
-stop 'Noted: Every error response uses the envelope {error: {code, message}} | why: the mobile app parses exactly that | applies: path api/**'
+stop 'Noted: API errors go out as {error: {code, message}} | why: the phone client reads only that shape | applies: path api/**'
 tool Edit "$P/api/server.js"
 is "an edit in api/ adds nothing: Claude Code loaded the file at the Read before it" "" "$OUT"
 ok "but marks the lesson shown" grep -q 'PreToolUse Edit: showed none; loaded by Claude Code L1;' "$P-debug.log"
@@ -187,7 +187,7 @@ start
 tool Write "$P/api/x.js"
 is "no scoped lessons: nothing, exit 0" "0 " "$RC $OUT"
 
-# Budget: at most five lessons and 1,500 characters at a time; the rest wait for the next moment.
+# Budget: a prompt or a tool call gets five lessons and 1,500 characters of them, no more; the rest wait for a later one.
 project budget
 start
 long=$(awk 'BEGIN { for (i = 0; i < 40; i++) printf "word%d ", i }')

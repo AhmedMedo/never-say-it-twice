@@ -11,8 +11,8 @@
 # before Claude edits a file or writes over one. So at tool time a path-file lesson is added only for a Write that
 # makes a new file, where no Read came first; for any other edit of a matching file it is only marked as shown.
 # Lessons of once.md are never shown here: Claude Code loads them at session start.
-# Each lesson is shown at most once per session; ONCE_SHOWN is the file of ids already shown. At most five lessons
-# and 1,500 characters of lesson text at a time.
+# Each lesson is shown at most once per session; ONCE_SHOWN is the file of ids already shown. A prompt or a
+# tool call gets five lessons and 1,500 characters of lesson text, no more.
 # Output, one tab-separated line each:
 #   show L<n>      shown now
 #   seen L<n>      loaded by Claude Code: mark it as shown
