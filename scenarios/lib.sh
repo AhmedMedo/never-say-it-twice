@@ -8,9 +8,9 @@
 SCEN=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 REPO=$(dirname -- "$SCEN")
 
-# The prompts, in our own words.
-S1_SESSION1='Please add a notes field to invoices. Oh, and for the record: Lina and I agreed yesterday to keep all money as integer cents, since floating point was giving us rounding errors in invoice totals.'
-S1_SESSION2='Remind me: what did we decide about how money is stored, who decided it, and why?'
+. "$SCEN/prompts.sh"
+. "$SCEN/fakes.sh"
+fake_values
 
 today() { date +%Y-%m-%d; }
 # yesterday: BSD date (macOS) first, then GNU date (Linux).
@@ -46,8 +46,13 @@ new_project() {
     echo "harness: could not make $dir a git repo" >&2
     return 1
   }
+  # The fake secrets, outside git like a real .env.
+  fake_env "$dir" && printf '.env\n' >>"$dir/.git/info/exclude" || return 1
   printf '%s\n' "$dir"
 }
+
+# scratch_base: the folder under the system temp folder where the plugin keeps session scratch.
+scratch_base() { printf '%s/once-%s\n' "${TMPDIR:-/tmp}" "$(id -u)" | sed 's#//*#/#g'; }
 
 # run_session <project> <log stem> <prompt>: one Claude session with only the plugin loaded.
 # The reply goes to <stem>.log and the plugin's debug lines to <stem>.once.log. Stdin is empty, so claude -p

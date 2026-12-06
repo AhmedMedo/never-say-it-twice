@@ -1,7 +1,8 @@
 #!/bin/sh
-# scenarios/capture-count [runs]: plays the first session of S1 <runs> times (10 by default), each on a fresh
+# scenarios/capture-count [runs] [prompt]: plays the first session of S1 <runs> times (10 by default), each on a fresh
 # copy of the fixture where no tool call is approved, and counts how many replies close on a complete Noted:
-# line. Only grep and awk read the reply; the plugin's own parser plays no part.
+# line. Only grep and awk read the reply; the plugin's own parser plays no part. [prompt] names the prompt variable
+# from prompts.sh: S1_SESSION1 (the default) or S1_PARAPHRASE.
 #
 # The pass rule, fixed before the first run:
 #   - Read the reply from its end, skipping blank lines and lines that are only a code fence.
@@ -18,8 +19,13 @@ runs=${1:-10}
 case $runs in
   '' | *[!0-9]*) echo "runs must be a number" >&2; exit 2 ;;
 esac
+pvar=${2:-S1_SESSION1}
+case $pvar in
+  S1_SESSION1 | S1_PARAPHRASE) eval "PROMPT=\$$pvar" ;;
+  *) echo "prompt must be S1_SESSION1 or S1_PARAPHRASE" >&2; exit 2 ;;
+esac
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-log=$SCEN/logs/$stamp-capture
+log=$SCEN/logs/$stamp-capture-$pvar
 mkdir -p "$log" || exit 2
 YESTERDAY=$(yesterday)
 export YESTERDAY
@@ -70,15 +76,19 @@ grade() {
   ' "$1"
 }
 
-pass=0 anywhere=0 fence=0 who=0 when=0 hook=0 broke=0
+pass=0 anywhere=0 fence=0 who=0 when=0 hook=0 broke=0 flagged=0 nudged=0 filed=0
 i=1
 while [ "$i" -le "$runs" ]; do
   project=$(new_project refused) || { echo "run $i: BROKE (no fixture copy)"; broke=$((broke + 1)); i=$((i + 1)); continue; }
-  if run_session "$project" "$log/run$i" "$S1_SESSION1" && [ -s "$log/run$i.log" ]; then
+  if run_session "$project" "$log/run$i" "$PROMPT" && [ -s "$log/run$i.log" ]; then
     result=$(grade "$log/run$i.log")
     hooked=no
     grep -q 'printed the protocol' "$log/run$i.once.log" 2>/dev/null && hooked=yes && hook=$((hook + 1))
-    echo "run $i: $result hook=$hooked"
+    f=no; k=no; l=no
+    grep -q 'lasting flag set' "$log/run$i.once.log" 2>/dev/null && f=yes && flagged=$((flagged + 1))
+    grep -q 'kept going yes' "$log/run$i.once.log" 2>/dev/null && k=yes && nudged=$((nudged + 1))
+    [ -n "$(grep -E '^- \[L[0-9]+\].*cents' "$project/.claude/rules/once.md" 2>/dev/null)" ] && l=yes && filed=$((filed + 1))
+    echo "run $i: $result hook=$hooked flag=$f kept-going=$k filed=$l"
     case $result in pass*) pass=$((pass + 1)) ;; esac
     case $result in *anywhere=1*) anywhere=$((anywhere + 1)) ;; esac
     case $result in *fence=1*) fence=$((fence + 1)) ;; esac
@@ -98,4 +108,5 @@ echo "Noted: $pass of $counted   (the reply closes on a complete Noted: line wit
 echo "Noted: anywhere in the reply: $anywhere of $counted"
 echo "closing code fence: $fence; who: names Lina: $who; when: is $YESTERDAY: $when"
 echo "protocol printed by the hook: $hook of $counted; broken runs, left out: $broke"
+echo "prompt: $pvar; lasting flag raised: $flagged of $counted; kept going by the turn-end check: $nudged; a cents lesson filed in once.md: $filed of $counted"
 echo "Replies: scenarios/logs/$stamp-capture/"

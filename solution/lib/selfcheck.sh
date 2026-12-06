@@ -138,7 +138,7 @@ once_save_check() {
   mkdir -p "$ONCE_DIR" 2>/dev/null || return 0
   once_gitignore
   once_lock "$ONCE_DIR" || return 0
-  { grep -v '^check: ' "$ONCE_DIR/state" 2>/dev/null; printf '%s\n' "$_line"; } | once_write "$ONCE_DIR/state"
+  once_state_set check "${_line#check: }"
   once_unlock
 }
 

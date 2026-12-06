@@ -1,15 +1,37 @@
 # base.sh: helpers every hook uses. Sourced by hooks/once.sh. POSIX sh.
 
-# log <text>: appends one line to the debug log, only if ONCE_DEBUG is set to a file path.
+# log <text>: appends one line to the debug log, only if ONCE_DEBUG is set to a file path. The line goes through
+# the scrubber first, once an awk has been chosen; until then only fixed words are logged.
 log() {
   [ -n "${ONCE_DEBUG:-}" ] || return 0
-  printf '%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$*" >>"$ONCE_DEBUG" 2>/dev/null
+  _m=$*
+  if [ -n "${ONCE_AWK:-}" ]; then
+    _m=$(printf '%s\n' "$_m" | $ONCE_AWK -v SCRUB_MAIN=1 -f "$ONCE_ROOT/lib/scrub.awk" 2>/dev/null) || _m="(a line the scrubber could not read)"
+  fi
+  printf '%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$_m" >>"$ONCE_DEBUG" 2>/dev/null
   return 0
 }
 
 # The project: CLAUDE_PROJECT_DIR, which Claude Code sets for hooks, else the current folder.
 ONCE_PROJECT=${CLAUDE_PROJECT_DIR:-$PWD}
 ONCE_DIR=$ONCE_PROJECT/.claude/once
+ONCE_RULES=$ONCE_PROJECT/.claude/rules/once.md
+ONCE_MOMENTS=$ONCE_DIR/moments.md
+
+# The project's .env files, one per line, for the scrubber.
+ONCE_ENVFILES=
+for _f in "$ONCE_PROJECT"/.env*; do
+  [ -f "$_f" ] && ONCE_ENVFILES="$ONCE_ENVFILES$_f
+"
+done
+export ONCE_ENVFILES
+
+# once_state_get <key>, once_state_set <key> <value>: plain "key: value" lines in .claude/once/state. The caller
+# holds the lock for a set.
+once_state_get() { $ONCE_AWK -v k="$1: " 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }' "$ONCE_DIR/state" 2>/dev/null; }
+once_state_set() {
+  { grep -v "^$1: " "$ONCE_DIR/state" 2>/dev/null; printf '%s: %s\n' "$1" "$2"; } | once_write "$ONCE_DIR/state"
+}
 
 # once_read_input: keeps the hook's JSON input in ONCE_INPUT. It stays in memory and is never written to disk,
 # because it can hold anything the user pasted.
