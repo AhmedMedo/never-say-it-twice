@@ -122,6 +122,18 @@ ok "no value in the debug log" lacks "$(cat "$P-debug.log")" "$FAKE_FIVE"
 prompt "Rename x${FAKE_THREE}y and add the owlish theme."
 is "no whole-token match: nothing is added" "" "$OUT"
 
+# The turn-end check for a named variable: kept going once, with the name and never the value.
+prompt "Note for next time: the door code for the test device is $FAKE_PIN."
+stop 'Got it.\n\nNoted: Ask the user for the door code | why: it changes often enough | applies: everywhere'
+is "no lesson names DOOR_PIN: Claude is kept going once (exit 2)" 2 "$RC"
+ok "the message names DOOR_PIN" has "$ERR" "names DOOR_PIN, never the value"
+ok "the message does not hold the value" lacks "$ERR$OUT" "$FAKE_PIN"
+stop 'Nothing to keep.' true
+is "the second Stop, already continuing, lets the turn end" "0" "$RC"
+prompt "Note for next time: the door code for the test device is $FAKE_PIN."
+stop 'Noted: The test device door code is DOOR_PIN in .env | why: the user gives it out for testing | applies: everywhere'
+is "a lesson that names DOOR_PIN: the turn ends" 0 "$RC"
+
 # A failed filing step writes nothing.
 project broken
 cp -R "$SOL" "$T/sol-broken"

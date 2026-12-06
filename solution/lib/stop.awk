@@ -12,7 +12,8 @@
 # fewer than three words, or a secret turns up in any other field, the lesson is dropped and Claude is asked to
 # name the variable instead.
 # Environment: ONCE_TODAY, ONCE_NEXT, ONCE_GITNAME, ONCE_RULES, ONCE_MOMENTS, ONCE_NEW_RULES, ONCE_NEW_MOMENTS,
-# ONCE_LASTING (yes when the prompt raised the lasting flag), ONCE_AGAIN (true when Claude is already continuing).
+# ONCE_LASTING (yes when the prompt raised the lasting flag), ONCE_NAMES (the .env variables whose values the prompt
+# held, comma-separated), ONCE_AGAIN (true when Claude is already continuing).
 
 BEGIN {
   TODAY = ENVIRON["ONCE_TODAY"]
@@ -158,6 +159,7 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
   f = everywhere(applies) ? "r" : "m"
   if (f == "r") applies = "everywhere"
   key = norm(rule)
+  TURN = TURN " " rule " " why
   if ((f, key) in SEEN) {
     SAME = join(SAME, "L" SEEN[f, key])
     return
@@ -236,6 +238,14 @@ function header(f, path) {
   print "" > path
 }
 
+# unnamed(list): the names in the comma-separated list that no lesson filed this turn mentions.
+function unnamed(list,   n, a, i, out) {
+  n = split(list, a, ", ")
+  out = ""
+  for (i = 1; i <= n; i++) if (a[i] != "" && index(TURN, a[i]) == 0) out = join(out, a[i])
+  return out
+}
+
 function part(a, b) { return a == "" ? b : a "; " b }
 
 function join(a, b) { return a == "" ? b : (b == "" ? a : a ", " b) }
@@ -248,7 +258,7 @@ function words(s,   a, n, i, c) {
 }
 
 # report(): the receipt for the user, and the message that keeps Claude going when something needs its answer.
-function report(   r, msg, block) {
+function report(   r, msg, block, missing) {
   r = ""
   if (KEPT["r"] != "") r = part(r, "kept " KEPT["r"] " in " RULES (NKEPT["r"] == 1 ? ": " KEPTRULE["r"] : ""))
   if (KEPT["m"] != "") r = part(r, "kept " KEPT["m"] " in " MOMENTS " (shown only where it applies)")
@@ -256,7 +266,11 @@ function report(   r, msg, block) {
   if (ENDED != "") r = part(r, "ended " ENDED)
   if (NDROP) r = part(r, "left out " NDROP " lesson" (NDROP > 1 ? "s" : "") " (a secret value, or no why)")
   msg = TELL
-  if (ENVIRON["ONCE_LASTING"] == "yes" && SAW == 0)
+  missing = unnamed(ENVIRON["ONCE_NAMES"])
+  if (missing != "")
+    msg = msg " The user's last message held the value of " missing " from the project's .env files, and no lesson this turn names " \
+      (index(missing, ",") ? "them" : "it") ". Write a Noted: line that names " missing ", never the value, or say in one line why it isn't worth keeping."
+  else if (ENVIRON["ONCE_LASTING"] == "yes" && SAW == 0)
     msg = msg " The user's last message may hold something to keep for later sessions. If it does, reply with only the Noted: line or lines of the once protocol. If it does not, reply with only: Nothing to keep."
   sub(/^ /, "", msg)
   block = (msg != "" && ENVIRON["ONCE_AGAIN"] != "true")

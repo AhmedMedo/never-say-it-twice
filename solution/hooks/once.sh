@@ -55,7 +55,7 @@ prompt_submit() {
   once_load
   [ "$ONCE_ACTIVE" = yes ] || return 0
   (umask 077 && mkdir -p "$ONCE_SESSION_DIR") 2>/dev/null
-  rm -f "$ONCE_SESSION_DIR/lasting"
+  rm -f "$ONCE_SESSION_DIR/lasting" "$ONCE_SESSION_DIR/names"
   _out=$(json_get prompt | $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/flags.awk" 2>/dev/null)
   _lasting=no
   _names=
@@ -76,6 +76,7 @@ prompt_submit() {
     return 0
   fi
   printf 'lasting\n' | once_write "$ONCE_SESSION_DIR/lasting"
+  [ -n "$_names" ] && printf '%s\n' "$_names" | once_write "$ONCE_SESSION_DIR/names"
   printf '<once>\n'
   [ "$_lasting" = yes ] && printf '%s\n' "The user's message may hold something to keep for later sessions. If it does, end your reply with the Noted: line or lines of the once protocol. If it holds nothing lasting, end your reply with the words: Nothing to keep."
   [ -n "$_names" ] && printf '%s\n' "The user's message holds the value of $_names from the project's .env files. Never write that value. If it is worth keeping, end your reply with a Noted: line that names $_names instead of the value; if not, end it with the words: Nothing to keep."
@@ -91,7 +92,8 @@ stop() {
   [ "$ONCE_ACTIVE" = yes ] || return 0
   _flag=no
   [ -f "$ONCE_SESSION_DIR/lasting" ] && _flag=yes
-  rm -f "$ONCE_SESSION_DIR/lasting"
+  _names=$(cat "$ONCE_SESSION_DIR/names" 2>/dev/null)
+  rm -f "$ONCE_SESSION_DIR/lasting" "$ONCE_SESSION_DIR/names"
   _msg=$(json_get last_assistant_message) || { log "Stop: no reply text in the hook input"; return 0; }
   _again=$(json_get stop_hook_active) || _again=false
   _git=
@@ -102,7 +104,7 @@ stop() {
   _nm=$ONCE_DIR/.new-moments.$$
   _out=$(printf '%s\n' "$_msg" | ONCE_TODAY=$(date +%Y-%m-%d) ONCE_NEXT=$(once_state_get next) ONCE_GITNAME=$_git \
     ONCE_RULES=$ONCE_RULES ONCE_MOMENTS=$ONCE_MOMENTS ONCE_NEW_RULES=$_nr ONCE_NEW_MOMENTS=$_nm \
-    ONCE_LASTING=$_flag ONCE_AGAIN=$_again $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/stop.awk" 2>/dev/null) || {
+    ONCE_LASTING=$_flag ONCE_NAMES=$_names ONCE_AGAIN=$_again $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/stop.awk" 2>/dev/null) || {
     rm -f "$_nr" "$_nm"
     once_unlock
     log "Stop: the filing step failed, nothing written"
