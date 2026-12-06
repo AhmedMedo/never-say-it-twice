@@ -3,3 +3,4 @@
 .claude/once/state
 .claude/settings.local.json
 *.log
+scenarios/logs/

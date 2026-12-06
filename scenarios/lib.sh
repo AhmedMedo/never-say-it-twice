@@ -68,13 +68,15 @@ scratch_base() { printf '%s/once-%s\n' "${TMPDIR:-/tmp}" "$(id -u)" | sed 's#//*
 # The reply goes to <stem>.log and the plugin's debug lines to <stem>.once.log. Stdin is empty, so claude -p
 # doesn't wait for piped input. When ONCE_PROBE names a plugin folder, that plugin is loaded beside once to watch
 # the session, and may write its notes to <stem>.loads.log (ONCE_PROBE_LOG). It is never part of once.
+# With CLAUDE_DEBUG_FILE=yes, Claude Code writes its own debug log to <stem>.claude-debug.log, which shows which
+# hooks it ran, apart from what the plugin says it did.
 run_session() {
-  if [ -n "${ONCE_PROBE:-}" ] && [ -d "$ONCE_PROBE" ]; then
-    ONCE_PROBE_LOG="$2.loads.log" ONCE_DEBUG="$2.once.log" "$REPO/try-plugin" "$1" --plugin-dir "$ONCE_PROBE" -p "$3" \
-      >"$2.log" 2>&1 </dev/null
-  else
-    ONCE_DEBUG="$2.once.log" "$REPO/try-plugin" "$1" -p "$3" >"$2.log" 2>&1 </dev/null
-  fi
+  _project=$1 _stem=$2 _prompt=$3
+  set --
+  if [ -n "${ONCE_PROBE:-}" ] && [ -d "$ONCE_PROBE" ]; then set -- "$@" --plugin-dir "$ONCE_PROBE"; fi
+  if [ "${CLAUDE_DEBUG_FILE:-}" = yes ]; then set -- "$@" --debug-file "$_stem.claude-debug.log"; fi
+  ONCE_PROBE_LOG="$_stem.loads.log" ONCE_DEBUG="$_stem.once.log" "$REPO/try-plugin" "$_project" "$@" -p "$_prompt" \
+    >"$_stem.log" 2>&1 </dev/null
 }
 
 # snapshot <project> <message>: commits everything in the copy, so the next session's changes stand alone.

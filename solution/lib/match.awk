@@ -26,9 +26,7 @@ BEGIN {
   SUBJ = ""
   NSHOW = 0
   CHARS = 0
-  split("a an and or of to in on for with when any all this that these those is are be it its by from at as into " \
-    "before after about each every no not do does the use using run running code file files project", SW, " ")
-  for (i in SW) STOP[SW[i]] = 1
+  stop_words()
 }
 
 { SUBJ = SUBJ (NR > 1 ? "\n" : "") $0 }
@@ -50,7 +48,7 @@ function read_shown(path,   line) {
 
 # subject(): reads the subject once: path tokens of a prompt (PT, PTF for a folder), the words (WD), the text
 # for command phrases, or the parts of a command line.
-function subject(   s, n, w, i, t, root, last, parts, k) {
+function subject(   s, n, w, i, t, root, last) {
   s = SUBJ
   if (MODE == "prompt") {
     t = s
@@ -73,18 +71,7 @@ function subject(   s, n, w, i, t, root, last, parts, k) {
       PT[NPT] = (PTF[NPT] && last != "") ? t "/" : t
     }
     PHRASE = " " squeeze(tolower(s)) " "
-  } else if (MODE == "bash") {
-    t = s
-    gsub(/&&|[|][|]|;|[|]|[(]|[)]/, "\n", t)
-    NPART = split(t, parts, "\n")
-    for (i = 1; i <= NPART; i++) {
-      n = split(parts[i], w)
-      k = 1
-      while (k <= n && (w[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/ || w[k] == "env" || w[k] == "time")) k++
-      PART[i] = ""
-      for (; k <= n; k++) PART[i] = PART[i] (PART[i] == "" ? "" : " ") w[k]
-    }
-  }
+  } else if (MODE == "bash") cmd_split(s)
   t = tolower(s)
   gsub(/[^a-z0-9]+/, " ", t)
   NWD = split(t, WD)
@@ -145,12 +132,6 @@ function names_globs(globs,   n, g, i, j, base) {
   return 0
 }
 
-function in_globs(p, globs,   n, g, i) {
-  n = split(globs, g, ", ")
-  for (i = 1; i <= n; i++) if (p ~ glob_re(g[i])) return 1
-  return 0
-}
-
 # phrase_in(cmd): 1 when the prompt holds the command as whole words.
 function phrase_in(cmd,   c, p, at, after) {
   c = squeeze(tolower(cmd))
@@ -159,20 +140,6 @@ function phrase_in(cmd,   c, p, at, after) {
     after = substr(p, at + length(c), 1)
     if (substr(p, at - 1, 1) == " " && (after == " " || after ~ /[.,:;!?]/)) return 1
     p = substr(p, at + 1)
-  }
-  return 0
-}
-
-# starts_cmd(cmd): 1 when a part of the command line starts with the same words.
-function starts_cmd(cmd,   want, n, i, got, k, j, ok) {
-  n = split(cmd, want)
-  if (n == 0) return 0
-  for (i = 1; i <= NPART; i++) {
-    k = split(PART[i], got)
-    if (k < n) continue
-    ok = 1
-    for (j = 1; j <= n && ok; j++) if (got[j] != want[j]) ok = 0
-    if (ok) return 1
   }
   return 0
 }
@@ -197,13 +164,6 @@ function task_in(keywords,   groups, ng, g, t, w, n, i, j, need, ok, found) {
     if (need && ok) return 1
   }
   return 0
-}
-
-function same_word(a, b,   k) {
-  k = length(a) < length(b) ? length(a) : length(b)
-  if (k > 5) k = 5
-  if (k < 3) return a == b
-  return substr(a, 1, k) == substr(b, 1, k)
 }
 
 function show(id, line) {

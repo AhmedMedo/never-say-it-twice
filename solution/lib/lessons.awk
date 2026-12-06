@@ -247,6 +247,275 @@ function norm(s) {
   return s
 }
 
+# rule_of(line): the rule of a lesson line, the text between its id and its why.
+function rule_of(line,   p) {
+  sub(/^- \[L[0-9]+\] /, "", line)
+  p = index(line, " | why: ")
+  return p ? substr(line, 1, p - 1) : line
+}
+
+# stop_words(): fills STOP with the words that say nothing about a subject.
+function stop_words(   sw, i) {
+  split("a an and or of to in on for with when any all this that these those is are be it its by from at as into " \
+    "before after about each every no not do does the use using run running code file files project", sw, " ")
+  for (i in sw) STOP[sw[i]] = 1
+}
+
+# same_word(a, b): two words compare on their first five letters, so test matches tests and testing.
+function same_word(a, b,   k) {
+  k = length(a) < length(b) ? length(a) : length(b)
+  if (k > 5) k = 5
+  if (k < 3) return a == b
+  return substr(a, 1, k) == substr(b, 1, k)
+}
+
+function in_globs(p, globs,   n, g, i) {
+  n = split(globs, g, ", ")
+  for (i = 1; i <= n; i++) if (p ~ glob_re(g[i])) return 1
+  return 0
+}
+
+# norm_path(p): a project-relative path with its "." and "x/.." parts worked out; "" when it leaves the project.
+function norm_path(p,   n, seg, i, out, k, st) {
+  n = split(p, seg, "/")
+  k = 0
+  for (i = 1; i <= n; i++) {
+    if (seg[i] == "" || seg[i] == ".") continue
+    if (seg[i] == "..") { if (k == 0) return ""; k--; continue }
+    st[++k] = seg[i]
+  }
+  out = ""
+  for (i = 1; i <= k; i++) out = out (i > 1 ? "/" : "") st[i]
+  return out
+}
+
+# cmd_split(s): splits a command line into the simple commands the shell would run, and sets NPART and
+# PART[1..NPART], each the words of one command joined by one space, with quotes taken off. It splits on newlines,
+# ;, &, &&, |, ||, (, ) and backticks, but not inside quotes, after a backslash, in a comment, or in the body of a
+# heredoc, so text that only mentions a command is never taken for it. A "$( )" inside double quotes is read to its
+# closing parenthesis and kept whole, heredoc and all: the form of a commit message. Leading variable assignments
+# and words that run the next one (env, time, sudo, if, then, ...) are dropped.
+function cmd_split(s,   n, i, c, nx, j, q, e) {
+  NPART = 0
+  CS_NW = 0
+  CS_W = ""
+  CS_HAS = 0
+  CS_NP = 0
+  q = ""
+  n = length(s)
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (q == "'") { if (c == "'") q = ""; else CS_W = CS_W c; continue }
+    if (q == "\"") {
+      if (c == "\"") q = ""
+      else if (c == "\\" && i < n && index("\"\\$`\n", substr(s, i + 1, 1))) { i++; if (substr(s, i, 1) != "\n") CS_W = CS_W substr(s, i, 1) }
+      else if (c == "$" && substr(s, i + 1, 1) == "(") { e = cmd_subst(s, i + 2, n); CS_W = CS_W substr(s, i, e - i + 1); i = e }
+      else CS_W = CS_W c
+      continue
+    }
+    nx = substr(s, i + 1, 1)
+    if (c == "\\") {
+      if (i < n) { i++; if (nx != "\n") { CS_W = CS_W nx; CS_HAS = 1 } }
+      continue
+    }
+    if (c == "'" || c == "\"") { q = c; CS_HAS = 1; continue }
+    if (c == " " || c == "\t" || c == "\r") { cmd_word(); continue }
+    if (c == "#" && !CS_HAS) {
+      while (i < n && substr(s, i + 1, 1) != "\n") i++
+      continue
+    }
+    if (c == "<" && nx == "<" && substr(s, i + 2, 1) != "<") {
+      cmd_word()
+      i = heredoc_delim(s, i + 2, n)
+      if (HD_D != "") { CS_NP++; CS_PD[CS_NP] = HD_D; CS_PX[CS_NP] = HD_DASH }
+      continue
+    }
+    if (c == "&" && (nx == ">" || (i > 1 && index("<>", substr(s, i - 1, 1))))) { CS_W = CS_W c; CS_HAS = 1; continue }
+    if (c == "\n" || index(";&|()`", c)) {
+      cmd_word()
+      cmd_part()
+      if (c == "\n" && CS_NP) i = cmd_heredocs(s, i + 1, n) - 1
+      continue
+    }
+    CS_W = CS_W c
+    CS_HAS = 1
+  }
+  cmd_word()
+  cmd_part()
+}
+
+function cmd_word() {
+  if (CS_HAS || CS_W != "") CS_WORDS[++CS_NW] = CS_W
+  CS_W = ""
+  CS_HAS = 0
+}
+
+function cmd_part(   k, w, t, wrap) {
+  k = 1
+  wrap = 0
+  while (k <= CS_NW) {
+    w = CS_WORDS[k]
+    if (w ~ /^[A-Za-z_][A-Za-z0-9_]*=/ || (wrap && w ~ /^-/)) { k++; continue }
+    if (index(" env time command builtin exec nohup sudo nice ! { } if then else elif while until do ", " " w " ")) {
+      k++
+      wrap = 1
+      continue
+    }
+    break
+  }
+  t = ""
+  for (; k <= CS_NW; k++) t = t (t == "" ? "" : " ") CS_WORDS[k]
+  if (t != "") PART[++NPART] = t
+  CS_NW = 0
+}
+
+# cmd_heredocs(s, pos, n): skips the bodies of the heredocs opened on the line that just ended, which start at pos;
+# returns the position after the last one.
+function cmd_heredocs(s, pos, n,   h) {
+  for (h = 1; h <= CS_NP; h++) pos = heredoc_end(s, pos, n, CS_PD[h], CS_PX[h])
+  CS_NP = 0
+  return pos
+}
+
+# heredoc_delim(s, i, n): reads the word after "<<" that starts at i, with an optional "-" before it, and sets
+# HD_D (the word, quotes taken off; "" when there is none) and HD_DASH. Returns the position of its last character.
+function heredoc_delim(s, i, n,   c) {
+  HD_DASH = 0
+  HD_D = ""
+  if (substr(s, i, 1) == "-") { HD_DASH = 1; i++ }
+  while (i <= n && (substr(s, i, 1) == " " || substr(s, i, 1) == "\t")) i++
+  for (; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (c == " " || c == "\t" || c == "\n" || index(";&|()<>`", c)) break
+    if (c != "'" && c != "\"" && c != "\\") HD_D = HD_D c
+  }
+  return i - 1
+}
+
+# heredoc_end(s, pos, n, delim, dash): the position after the line that ends a heredoc body starting at pos.
+function heredoc_end(s, pos, n, delim, dash,   e, line) {
+  while (pos <= n) {
+    e = index(substr(s, pos), "\n")
+    line = e ? substr(s, pos, e - 1) : substr(s, pos)
+    pos = e ? pos + e : n + 1
+    if (dash) sub(/^\t+/, "", line)
+    sub(/\r$/, "", line)
+    if (line == delim) break
+  }
+  return pos
+}
+
+# cmd_subst(s, i, n): the position of the ")" that closes a "$(" whose text starts at i, past quotes, nested
+# parentheses and heredoc bodies; n when it never closes.
+function cmd_subst(s, i, n,   depth, c, e, np, pd, px, h) {
+  depth = 1
+  np = 0
+  for (; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (c == "\\") { i++; continue }
+    if (c == "'") { e = index(substr(s, i + 1), "'"); if (!e) return n; i += e; continue }
+    if (c == "\"") { i = cmd_dquote(s, i + 1, n); continue }
+    if (c == "(") { depth++; continue }
+    if (c == ")") { if (--depth == 0) return i; continue }
+    if (c == "<" && substr(s, i + 1, 1) == "<" && substr(s, i + 2, 1) != "<") {
+      i = heredoc_delim(s, i + 2, n)
+      if (HD_D != "") { np++; pd[np] = HD_D; px[np] = HD_DASH }
+      continue
+    }
+    if (c == "\n" && np) {
+      e = i + 1
+      for (h = 1; h <= np; h++) e = heredoc_end(s, e, n, pd[h], px[h])
+      np = 0
+      i = e - 1
+    }
+  }
+  return n
+}
+
+# cmd_dquote(s, i, n): the position of the quote that closes a double-quoted text starting at i.
+function cmd_dquote(s, i, n,   c) {
+  for (; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (c == "\\") { i++; continue }
+    if (c == "\"") return i
+    if (c == "$" && substr(s, i + 1, 1) == "(") i = cmd_subst(s, i + 2, n)
+  }
+  return n
+}
+
+# starts_cmd(cmd): the number of the first part of the command line that starts with the same words, or 0.
+function starts_cmd(cmd,   want, n, i, got, k, j, ok) {
+  n = split(cmd, want)
+  if (n == 0) return 0
+  sub(/^[.]\//, "", want[1])
+  for (i = 1; i <= NPART; i++) {
+    k = split(PART[i], got)
+    if (k < n) continue
+    sub(/^[.]\//, "", got[1])
+    ok = 1
+    for (j = 1; j <= n && ok; j++) if (got[j] != want[j]) ok = 0
+    if (ok) return i
+  }
+  return 0
+}
+
+# stop_parse(s): reads a stop field and sets STOP_MODE (block or check), STOP_KIND (cmd or path), STOP_ARG (the
+# start of a command, or globs written the standard way) and STOP_TEXT, the field written the standard way.
+# Returns 0 for a stop it can't use: no known form, no command, a command with shell punctuation, a glob that
+# can't be used, or one that covers every file.
+function stop_parse(s,   t, w, arg, k, g, i, all, ng, seen, list) {
+  STOP_MODE = STOP_KIND = STOP_ARG = STOP_TEXT = ""
+  s = unwrap(s)
+  sub(/[.]$/, "", s)
+  t = tolower(s)
+  if (!match(t, /^(block|check)[ \t]+(paths?|folders?|cmd|commands?)[ \t]+/)) return 0
+  arg = unwrap(substr(s, RLENGTH + 1))
+  split(t, w)
+  STOP_MODE = w[1]
+  STOP_KIND = (w[2] ~ /^c/) ? "cmd" : "path"
+  if (STOP_KIND == "cmd") {
+    gsub(/[ \t]+/, " ", arg)
+    if (arg == "" || arg ~ /[;&|<>()`"'\\$]/) return 0
+    STOP_ARG = arg
+  } else {
+    k = split_globs(arg, list)
+    all = ""
+    ng = 0
+    for (i = 1; i <= k; i++) {
+      g = norm_glob(list[i])
+      if (g == "BAD" || g ~ /^[*?\/]*$/ && g != "") return 0
+      if (g == "" || (g in seen)) continue
+      seen[g] = 1
+      SPG[++ng] = g
+    }
+    if (ng == 0) return 0
+    sort_list(SPG, ng)
+    for (i = 1; i <= ng; i++) all = all (i > 1 ? ", " : "") SPG[i]
+    STOP_ARG = all
+  }
+  STOP_TEXT = STOP_MODE " " STOP_KIND " " STOP_ARG
+  return 1
+}
+
+# until_met(u, today): 1 when the lesson's until condition is met, so it stops nothing. A date counts as met on
+# that day. Every other condition counts as not met here.
+function until_met(u, today) {
+  u = unwrap(u)
+  sub(/[.]$/, "", u)
+  if (u ~ /^date [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) return today != "" && today >= substr(u, 6)
+  return 0
+}
+
+# hash(s): a checksum of a short text, the same as the fallback of lib/base.sh.
+function hash(s,   i, n, h) {
+  if (!HASH_ORD) { for (i = 1; i < 256; i++) HORD[sprintf("%c", i)] = i; HASH_ORD = 1 }
+  s = s "\n"
+  n = length(s)
+  h = 0
+  for (i = 1; i <= n; i++) h = (h * 31 + HORD[substr(s, i, 1)]) % 4294967291
+  return sprintf("%.0f", h)
+}
+
 function join(a, b) { return a == "" ? b : (b == "" ? a : a ", " b) }
 
 function json_str(s,   out, i, n, c) {

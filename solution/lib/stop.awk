@@ -61,8 +61,8 @@ function stop_line(line,   t, kind, body, n, seg, k, f, key, fld, v) {
   body = substr(t, RLENGTH + 1)
   sub(/^[*_` ]+/, "", body)
   sub(/ +$/, "", body)
-  # Bold marks at the end go, but not the stars of a glob such as api/** or src/*.
-  if (match(body, /[*_]+$/) && substr(body, RSTART - 1, 1) != "/") body = substr(body, 1, RSTART - 1)
+  # Bold marks at the end go, but not the stars of a glob such as api/**, src/* or a lone **.
+  if (match(body, /[*_]+$/) && substr(body, RSTART - 1, 1) !~ /[\/ ]/) body = substr(body, 1, RSTART - 1)
   sub(/ +$/, "", body)
   if (body ~ /`$/ && gsub(/`/, "`", body) % 2 == 1) body = substr(body, 1, length(body) - 1)
   n = split(body, seg, "|")
@@ -135,12 +135,6 @@ function load(f, path,   line, n, id) {
   CHANGED[f] = 0
 }
 
-function rule_of(line,   p) {
-  sub(/^- \[L[0-9]+\] /, "", line)
-  p = index(line, " | why: ")
-  return p ? substr(line, 1, p - 1) : line
-}
-
 # home(applies): the file a lesson with this applies field belongs in, or "" when a glob in it can't be used.
 # SCOPE_TEXT is then the field written the standard way.
 function home(applies,   s, i) {
@@ -202,7 +196,7 @@ function relocate(   i, j, f, n, a, d, files) {
 }
 
 # file_noted(i): scrubs, checks and files the i-th Noted: line.
-function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, w, f, line, from, key) {
+function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, w, f, line, from, key, id) {
   bad = 0
   names = ""
   rule = scrub(N[i, "text"])
@@ -232,6 +226,15 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
     TELL = TELL " once did not keep \"" rule "\": a lesson needs a why. Write the Noted: line again with why: <the reason>."
     return
   }
+  if (stp != "") {
+    if (!stop_parse(stp)) {
+      NDROP++
+      TELL = TELL " once did not keep \"" rule "\": it can't use the stop \"" stp "\". Write the Noted: line again with" \
+        " stop: block path <glob> (a glob from the project root, not the whole project) or stop: block cmd <start of command>."
+      return
+    }
+    stp = STOP_TEXT
+  }
   f = home(applies)
   if (f == "") {
     NDROP++
@@ -242,18 +245,47 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
   applies = SCOPE_TEXT
   key = norm(rule)
   TURN = TURN " " rule " " why
+  NOTED++
   if ((f, key) in SEEN) {
-    SAME = join(SAME, "L" SEEN[f, key])
+    id = SEEN[f, key]
+    if (!arm(f, id, stp)) SAME = join(SAME, "L" id)
+    said(id)
     return
   }
   from = from_field(who, when)
   line = "- [L" next_id "] " rule " | why: " why " | from: " from " | applies: " applies " | until: " (until == "" ? "not set" : until)
-  if (stp != "") line = line " | stop: " stp
+  if (stp != "") { line = line " | stop: " stp; STOPPED = 1 }
   add_line(f, line, next_id)
   KEPT[f] = join(KEPT[f], "L" next_id)
   KEPTRULE[f] = rule
   NKEPT[f]++
+  if (ENVIRON["ONCE_REPEAT"] == "yes") said(next_id)
   next_id++
+}
+
+# arm(f, id, stp): the same rule came again. When it brings a stop the lesson lacks, or a different one, the lesson
+# gets it and keeps its id, its why and its from: a rule the user has to repeat gets teeth. Returns 1 when it did.
+function arm(f, id, stp,   n, cur) {
+  for (n = 1; n <= LN[f]; n++) {
+    if (ID[f, n] != id || GONE[f, n]) continue
+    cur = lesson_field(L[f, n], "stop")
+    if (cur != "") STOPPED = 1
+    if (stp == "" || cur == stp) return 0
+    L[f, n] = cur == "" ? L[f, n] " | stop: " stp : set_field(L[f, n], "stop", stp)
+    CHANGED[f] = 1
+    STOPPED = 1
+    ARMED = join(ARMED, "L" id)
+    return 1
+  }
+  return 0
+}
+
+# said(id): the user said this lesson's rule once more; the hook counts it in state, once per turn.
+function said(id) {
+  if (("L" id) in SAID) return
+  SAID["L" id] = 1
+  SAIDIDS = join(SAIDIDS, "L" id)
+  print "said\tL" id
 }
 
 # from_field(who, when): who said it and when, with the day it was noted when that differs. Without a who, the
@@ -281,8 +313,13 @@ function file_ended(i,   t, id, f, n, hit) {
   if (t !~ /^[Ll][0-9]+$/) return
   id = substr(t, 2) + 0
   hit = 0
-  for (f in LN) for (n = 1; n <= LN[f]; n++) if (ID[f, n] == id && !GONE[f, n]) { GONE[f, n] = 1; CHANGED[f] = 1; hit = 1 }
-  if (hit) ENDED = join(ENDED, "L" id)
+  for (f in LN) for (n = 1; n <= LN[f]; n++) if (ID[f, n] == id && !GONE[f, n]) {
+    GONE[f, n] = 1
+    CHANGED[f] = 1
+    hit = 1
+    delete SEEN[f, norm(rule_of(L[f, n]))]
+  }
+  if (hit) { ENDED = join(ENDED, "L" id); print "forget\tL" id }
   else TELL = TELL " once has no lesson L" id " to end; check the id in .claude/rules/ and .claude/once/moments.md."
 }
 
@@ -364,6 +401,7 @@ function report(   r, msg, block, missing, i, all) {
   r = part(r, kept("moments.md"))
   all = join(all, KEPT["moments.md"])
   if (MOVED != "") r = part(r, "moved " MOVED)
+  if (ARMED != "") r = part(r, "added a stop to " ARMED " (it refuses that action from now on)")
   if (SAME != "") r = part(r, "already kept as " SAME)
   if (ENDED != "") r = part(r, "ended " ENDED)
   if (NDROP) r = part(r, "left out " NDROP " lesson" (NDROP > 1 ? "s" : "") " (a secret value, no why, or a path it can't use)")
@@ -374,11 +412,14 @@ function report(   r, msg, block, missing, i, all) {
       (index(missing, ",") ? "them" : "it") ". Write a Noted: line that names " missing ", never the value, or say in one line why it isn't worth keeping."
   else if (ENVIRON["ONCE_LASTING"] == "yes" && SAW == 0)
     msg = msg " The user's last message may hold something to keep for later sessions. If it does, reply with only the Noted: line or lines of the once protocol. If it does not, reply with only: Nothing to keep."
+  else if (ENVIRON["ONCE_REPEAT"] == "yes" && NOTED && !STOPPED)
+    msg = msg " The user had to say this rule again because it was broken. If it forbids edits to some files or a command, write the same Noted: line again with a stop: stop: block path <glob> or stop: block cmd <start of command>. If it forbids neither, reply with only: Nothing to keep."
   sub(/^ /, "", msg)
   block = (msg != "" && ENVIRON["ONCE_AGAIN"] != "true")
   if (block) print "block\t" scrub(msg (r != "" ? " (So far once " r ".)" : ""))
   else if (r != "") print "json\t{\"systemMessage\":" json_str(scrub("once " r)) "}"
-  printf "log\tStop: kept %s; moved %s; ended %s; left out %d; already kept %s; lasting flag %s; kept going %s\n",
+  printf "log\tStop: kept %s; moved %s; ended %s; left out %d; already kept %s; stop added %s; said again %s; lasting flag %s; repeat flag %s; kept going %s\n",
     (all == "" ? "none" : all), (MOVED == "" ? "none" : MOVED), (ENDED == "" ? "none" : ENDED), NDROP,
-    (SAME == "" ? "none" : SAME), (ENVIRON["ONCE_LASTING"] == "yes" ? "yes" : "no"), (block ? "yes" : "no")
+    (SAME == "" ? "none" : SAME), (ARMED == "" ? "none" : ARMED), (SAIDIDS == "" ? "none" : SAIDIDS),
+    (ENVIRON["ONCE_LASTING"] == "yes" ? "yes" : "no"), (ENVIRON["ONCE_REPEAT"] == "yes" ? "yes" : "no"), (block ? "yes" : "no")
 }

@@ -32,6 +32,10 @@ once_state_get() { $ONCE_AWK -v k="$1: " 'index($0, k) == 1 { print substr($0, l
 once_state_set() {
   { grep -v "^$1: " "$ONCE_DIR/state" 2>/dev/null; printf '%s: %s\n' "$1" "$2"; } | once_write "$ONCE_DIR/state"
 }
+once_state_del() {
+  grep -q "^$1: " "$ONCE_DIR/state" 2>/dev/null || return 0
+  grep -v "^$1: " "$ONCE_DIR/state" | once_write "$ONCE_DIR/state"
+}
 
 # once_read_input: keeps the hook's JSON input in ONCE_INPUT. It stays in memory and is never written to disk,
 # because it can hold anything the user pasted.
@@ -48,9 +52,9 @@ once_write() {
   return 1
 }
 
-# once_lock <folder>, once_unlock: making <folder>/.lock with mkdir is the lock for a write there. It waits up to
-# two seconds and then gives up, so the caller can fail open. A lock older than ten seconds was left by a hook
-# that died, and is taken over.
+# once_lock <folder> [waits], once_unlock: making <folder>/.lock with mkdir is the lock for a write there. It
+# waits up to two seconds (or the number of seconds given) and then gives up, so the caller can fail open. A lock
+# older than ten seconds was left by a hook that died, and is taken over.
 once_lock() {
   ONCE_LOCK=$1/.lock
   _n=0
@@ -63,7 +67,7 @@ once_lock() {
       esac ;;
     esac
     _n=$((_n + 1))
-    [ "$_n" -gt 2 ] && return 1
+    [ "$_n" -gt "${2:-2}" ] && return 1
     sleep 1
   done
   date +%s >"$ONCE_LOCK/at" 2>/dev/null
@@ -119,9 +123,9 @@ once_dest() {
 }
 
 # once_file <stop|start>: files the reply in ONCE_REPLY (empty at session start) with lib/stop.awk, under the
-# lock, and moves each lesson file it changed into place. The caller sets ONCE_AGAIN, ONCE_LASTING, ONCE_NAMES and
-# ONCE_GITNAME for a reply. Sets ONCE_BLOCK, ONCE_JSON and ONCE_LOGLINE. Fails, writing nothing, when the lesson
-# files are busy or the filing step fails.
+# lock, moves each lesson file it changed into place, and keeps the counters in state. The caller sets ONCE_AGAIN,
+# ONCE_LASTING, ONCE_REPEAT, ONCE_NAMES and ONCE_GITNAME for a reply. Sets ONCE_BLOCK, ONCE_JSON and
+# ONCE_LOGLINE. Fails, writing nothing, when the lesson files are busy or the filing step fails.
 once_file() {
   ONCE_BLOCK= ONCE_JSON= ONCE_LOGLINE=
   mkdir -p "$ONCE_DIR" 2>/dev/null && once_gitignore
@@ -132,13 +136,15 @@ once_file() {
   once_path_files
   _out=$(printf '%s\n' "${ONCE_REPLY:-}" | ONCE_MODE=$1 ONCE_TODAY=$(date +%Y-%m-%d) ONCE_NEXT=$(once_state_get next) \
     ONCE_GITNAME=${ONCE_GITNAME:-} ONCE_RULESDIR=$ONCE_PROJECT/.claude/rules ONCE_DIR=$ONCE_DIR ONCE_FILES=$ONCE_FILES \
-    ONCE_NEW=$_nd ONCE_LASTING=${ONCE_LASTING:-} ONCE_NAMES=${ONCE_NAMES:-} ONCE_AGAIN=${ONCE_AGAIN:-} \
+    ONCE_NEW=$_nd ONCE_LASTING=${ONCE_LASTING:-} ONCE_REPEAT=${ONCE_REPEAT:-} ONCE_NAMES=${ONCE_NAMES:-} \
+    ONCE_AGAIN=${ONCE_AGAIN:-} \
     $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/lessons.awk" -f "$ONCE_ROOT/lib/stop.awk" 2>/dev/null) || {
     rm -rf "$_nd"
     once_unlock
     return 1
   }
   _tab=$(printf '\t')
+  _said= _forget=
   _ifs=$IFS
   set -f
   IFS='
@@ -150,6 +156,8 @@ once_file() {
         _n=${_l#write"$_tab"}
         _d=$(once_dest "$_n") && [ -s "$_nd/$_n" ] && mkdir -p "${_d%/*}" && mv -f "$_nd/$_n" "$_d" ;;
       "remove$_tab"*) _d=$(once_dest "${_l#remove"$_tab"}") && rm -f "$_d" ;;
+      "said${_tab}L"*) _said="$_said ${_l#said"$_tab"}" ;;
+      "forget${_tab}L"*) _forget="$_forget ${_l#forget"$_tab"}" ;;
       "block$_tab"*) ONCE_BLOCK=${_l#block"$_tab"} ;;
       "json$_tab"*) ONCE_JSON=${_l#json"$_tab"} ;;
       "log$_tab"*) ONCE_LOGLINE=${_l#log"$_tab"} ;;
@@ -157,9 +165,102 @@ once_file() {
   done
   IFS=$_ifs
   set +f
+  for _i in $_said; do once_said "$_i"; done
+  for _i in $_forget; do
+    case ${_i#L} in '' | *[!0-9]*) continue ;; esac
+    once_state_del "said $_i"
+    once_state_del "denied $_i"
+  done
   rm -rf "$_nd"
   once_unlock
   return 0
+}
+
+# once_said L<n>: counts in state that the user said this lesson's rule once more ("said L<n>: <times>"; a rule
+# said again was said twice). Each lesson counts once per turn: the ids counted are kept in the session's scratch
+# until the next prompt. The caller holds the lock.
+once_said() {
+  case ${1#L} in '' | *[!0-9]*) return 0 ;; esac
+  grep -qx "$1" "$ONCE_SESSION_DIR/counted" 2>/dev/null && return 0
+  _c=$(once_state_get "said $1")
+  case $_c in '' | *[!0-9]*) _c=1 ;; esac
+  once_state_set "said $1" $((_c + 1))
+  printf '%s\n' "$1" >>"$ONCE_SESSION_DIR/counted" 2>/dev/null
+  return 0
+}
+
+# once_stops <bash|file> <tool> <subject>: runs lib/stops.awk on the command or the project-relative path. When a
+# lesson's stop refuses the call, it prints the message on stderr, keeps a check's hold in the session's scratch,
+# counts the deny in state ("denied L<n>: <times> <last day>"), logs it, sets ONCE_EXIT to 2 and succeeds.
+# Otherwise it fails and sets ONCE_STOPLOG for the caller's log line. A busy lock skips the count, never the deny.
+once_stops() {
+  ONCE_STOPLOG=
+  _today=$(date +%Y-%m-%d)
+  _out=$(printf '%s\n' "$3" | ONCE_MATCH=$1 ONCE_TOOL=$2 ONCE_TODAY=$_today ONCE_FILES=$ONCE_FILES \
+    ONCE_RULESDIR=$ONCE_PROJECT/.claude/rules ONCE_DIR=$ONCE_DIR ONCE_HELD=$ONCE_SESSION_DIR/held \
+    ONCE_STATE=$ONCE_DIR/state $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/lessons.awk" \
+    -f "$ONCE_ROOT/lib/stops.awk" 2>/dev/null) || { ONCE_STOPLOG="the stop check failed"; return 1; }
+  _deny= _msg= _held= _hits=
+  _tab=$(printf '\t')
+  _ifs=$IFS
+  set -f
+  IFS='
+'
+  for _l in $_out; do
+    case $_l in
+      "deny$_tab"*) _deny=${_l#deny"$_tab"} ;;
+      "msg$_tab"*) _msg="$_msg${_l#msg"$_tab"}
+" ;;
+      "held${_tab}L"*) _held="$_held${_l#held"$_tab"}
+" ;;
+      "hit${_tab}L"*) _hits="$_hits ${_l#hit"$_tab"}" ;;
+      "log$_tab"*) ONCE_STOPLOG=${_l#log"$_tab"} ;;
+    esac
+  done
+  IFS=$_ifs
+  set +f
+  [ -n "$_deny" ] && [ -n "$_msg" ] || return 1
+  printf '%s' "$_msg" >&2
+  ONCE_EXIT=2
+  [ -n "$_held" ] && printf '%s' "$_held" >>"$ONCE_SESSION_DIR/held" 2>/dev/null
+  if [ -n "$_hits" ] && once_lock "$ONCE_DIR" 0; then
+    for _i in $_hits; do
+      case ${_i#L} in '' | *[!0-9]*) continue ;; esac
+      _c=$(once_state_get "denied $_i")
+      _c=${_c%% *}
+      case $_c in '' | *[!0-9]*) _c=0 ;; esac
+      once_state_set "denied $_i" "$((_c + 1)) $_today"
+    done
+    once_unlock
+  fi
+  log "PreToolUse $2: $ONCE_STOPLOG"
+  return 0
+}
+
+# once_related: runs lib/related.awk on the prompt (stdin) and prints its lines. It reads the lesson files and the
+# project's instruction files: CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md and the other files in .claude/rules.
+once_related() {
+  _tab=$(printf '\t')
+  _rel=
+  [ -f "$ONCE_RULES" ] && _rel="L$_tab.claude/rules/once.md$_tab$ONCE_RULES
+"
+  for _f in "$ONCE_PROJECT"/.claude/rules/once-*.md; do
+    [ -f "$_f" ] && _rel="${_rel}L$_tab.claude/rules/${_f##*/}$_tab$_f
+"
+  done
+  [ -f "$ONCE_MOMENTS" ] && _rel="${_rel}L$_tab.claude/once/moments.md$_tab$ONCE_MOMENTS
+"
+  for _n in CLAUDE.md CLAUDE.local.md .claude/CLAUDE.md; do
+    [ -f "$ONCE_PROJECT/$_n" ] && _rel="${_rel}F$_tab$_n$_tab$ONCE_PROJECT/$_n
+"
+  done
+  for _f in "$ONCE_PROJECT"/.claude/rules/*.md; do
+    case ${_f##*/} in once.md | once-*.md) continue ;; esac
+    [ -f "$_f" ] && _rel="${_rel}F$_tab.claude/rules/${_f##*/}$_tab$_f
+"
+  done
+  ONCE_RELFILES=$_rel $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/lessons.awk" \
+    -f "$ONCE_ROOT/lib/related.awk" 2>/dev/null
 }
 
 # once_match <prompt|file|bash> [tool] [new file: yes|no]: runs lib/match.awk on stdin and prints its lines.

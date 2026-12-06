@@ -158,7 +158,7 @@ start
 stop 'Noted: API errors go out as {error: {code, message}} | why: the phone client reads only that shape | applies: path api/**'
 tool Edit "$P/api/server.js"
 is "an edit in api/ adds nothing: Claude Code loaded the file at the Read before it" "" "$OUT"
-ok "but marks the lesson shown" grep -q 'PreToolUse Edit: showed none; loaded by Claude Code L1;' "$P-debug.log"
+ok "but marks the lesson shown" grep -q 'PreToolUse Edit: no stop; showed none; loaded by Claude Code L1;' "$P-debug.log"
 tool Write "$P/api/brand-new.js"
 is "so a later write of a new file adds nothing either" "" "$OUT"
 prompt 'Change api/ next.'

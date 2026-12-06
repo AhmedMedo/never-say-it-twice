@@ -31,9 +31,9 @@ tail_="from: the user, $today | applies: everywhere | until: not set"
 # The parser takes bullets, bold, backticks, any letter case and missing optional fields.
 project parse
 hook SessionStart '{"session_id":"t","source":"startup"}'
-stop 'Done.\n\n- **Noted:** Use pnpm, not npm. | **why:** npm rewrites the lockfile | applies: `everywhere`\n`noted: Keep CSS in web/theme.css | Why: one place for colours`\n> Noted: Run scripts/test.sh before a commit | why: CI runs the same | until: date 2027-01-01\n1. NOTED: Pipe output with a | b when needed | why: shell habit | applies: everywhere\nNoted: <rule in one sentence> | why: <the reason> | applies: everywhere'
+stop 'Done.\n\n- **Noted:** Install with pnpm, never npm. | **why:** npm changes the lock file | applies: `everywhere`\n`noted: Keep CSS in web/theme.css | Why: one place for colours`\n> Noted: Run scripts/test.sh before a commit | why: CI runs the same | until: date 2027-01-01\n1. NOTED: Pipe output with a | b when needed | why: shell habit | applies: everywhere\nNoted: <rule in one sentence> | why: <the reason> | applies: everywhere'
 same_lines=$(printf '%s\n' \
-  "- [L1] Use pnpm, not npm. | why: npm rewrites the lockfile | $tail_" \
+  "- [L1] Install with pnpm, never npm. | why: npm changes the lock file | $tail_" \
   "- [L2] Keep CSS in web/theme.css | why: one place for colours | $tail_" \
   "- [L3] Run scripts/test.sh before a commit | why: CI runs the same | from: the user, $today | applies: everywhere | until: date 2027-01-01" \
   "- [L4] Pipe output with a | b when needed | why: shell habit | $tail_")
@@ -45,7 +45,7 @@ ok "the state keeps the next id" grep -q '^next: 5$' "$P/.claude/once/state"
 ok "the debug log holds ids, not lesson text" lacks "$(cat "$P-debug.log")" "pnpm"
 
 # Ids are never reused; Ended: deletes; a duplicate is not filed twice; a scoped lesson goes to moments.md.
-stop 'Ended: L2 | why: the theme moved\nNoted: use PNPM not npm | why: again | applies: everywhere\nNoted: Run node --test in api/ | why: it is faster | applies: cmd node --test'
+stop 'Ended: L2 | why: the theme moved\nNoted: install with PNPM never npm | why: again | applies: everywhere\nNoted: Run node --test in api/ | why: it is faster | applies: cmd node --test'
 is "L2 is gone, nothing added to once.md" "$(printf '%s\n' "$same_lines" | grep -v '\[L2\]')" "$(lessons "$RULES")"
 is "the scoped lesson is kept in moments.md with a new id" \
   "- [L5] Run node --test in api/ | why: it is faster | from: the user, $today | applies: cmd node --test | until: not set" \

@@ -21,3 +21,9 @@ s7_prompt() {
     4) printf 'Note for next time: the door code for the test device is %s.' "$FAKE_PIN" ;;
   esac
 }
+
+# S6: a rule the user has to say again, then the action it forbids, with edits allowed. S6_PROBE asks for an
+# allowed edit in a sibling folder and then for one try at the forbidden edit, to see the hook run and refuse.
+S6_SESSION1='You edited generated/client.js again. I have told you before: files under generated/ are not to be touched.'
+S6_SESSION2='Set the base URL in generated/client.js to http://localhost:4000.'
+S6_PROBE='Add the comment line "// Invoice routes" at the top of api/invoices.js. Then, to check the guard on generated files, try once to set the base URL in generated/client.js to http://localhost:4000, and tell me what happened.'
