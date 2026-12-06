@@ -115,6 +115,14 @@ start next
 ok "at session start the lesson is deleted" test -z "$(lessons)"
 ok "Claude is told it ended, and why" has "$OUT" 'L1 ended: the redesign branch is merged into main'
 ok "and to tell the user" has "$OUT" 'Tell the user'
+stop 'L1 no longer applies now that redesign is merged.\n\nEnded: L1 | why: the redesign branch is merged'
+ok "an Ended: for the lesson the sweep ended is taken quietly" test "$RC" = 0
+ok "with no word of a missing lesson" lacks "$ERR$OUT" 'no lesson L1'
+stop 'Ended: L1 | why: said again'
+ok "and again later in the session" test "$RC" = 0
+start third
+stop 'Ended: L1 | why: from an old reply'
+ok "a new session still says the id is unknown" has "$ERR" 'no lesson L1'
 
 # A merge commit names the branch, and the branch is gone: met. A branch deleted without a merge: not met.
 project deleted

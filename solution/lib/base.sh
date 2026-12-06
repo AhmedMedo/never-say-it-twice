@@ -144,7 +144,8 @@ once_file() {
     ONCE_GITNAME=${ONCE_GITNAME:-} ONCE_RULESDIR=$ONCE_PROJECT/.claude/rules ONCE_DIR=$ONCE_DIR ONCE_FILES=$ONCE_FILES \
     ONCE_NEW=$_nd ONCE_LASTING=${ONCE_LASTING:-} ONCE_REPEAT=${ONCE_REPEAT:-} ONCE_NAMES=${ONCE_NAMES:-} \
     ONCE_AGAIN=${ONCE_AGAIN:-} ONCE_OTHERS=$ONCE_OTHERS ONCE_MET=$ONCE_MET ONCE_HOMES=$ONCE_HOMES \
-    ONCE_LOSTSEEN=$(cat "$ONCE_SESSION_DIR/lostseen" 2>/dev/null) ONCE_TARGET=${ONCE_TARGET:-} ONCE_OPEN=${ONCE_OPEN:-} \
+    ONCE_LOSTSEEN=$(cat "$ONCE_SESSION_DIR/lostseen" 2>/dev/null) ONCE_GONE=$(cat "$ONCE_SESSION_DIR/gone" 2>/dev/null) \
+    ONCE_TARGET=${ONCE_TARGET:-} ONCE_OPEN=${ONCE_OPEN:-} \
     $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/lessons.awk" -f "$ONCE_ROOT/lib/stop.awk" 2>/dev/null) || {
     rm -rf "$_nd"
     once_unlock
@@ -201,6 +202,8 @@ once_file() {
     once_state_set ended $((_c + _ended))
   fi
   [ -n "$_seen" ] && printf '%s' "$_seen" >>"$ONCE_SESSION_DIR/lostseen" 2>/dev/null
+  # The ids that ended, for the rest of the session (" L1 L2").
+  [ -n "$_forget" ] && printf '%s' "$_forget" >>"$ONCE_SESSION_DIR/gone" 2>/dev/null
   [ -n "$_notice" ] && printf '%s' "$_notice" >>"$ONCE_SESSION_DIR/notice" 2>/dev/null
   rm -rf "$_nd"
   once_unlock

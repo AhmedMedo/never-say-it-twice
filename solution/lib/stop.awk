@@ -27,8 +27,9 @@
 # in ONCE_RULESDIR, one name per line), ONCE_NEW, ONCE_LASTING (yes when the prompt raised the lasting flag),
 # ONCE_NAMES (the .env variables whose values the prompt held, comma-separated), ONCE_AGAIN (true when Claude is
 # already continuing), ONCE_OTHERS (the project's own instruction files, lib/endings.sh), ONCE_MET, ONCE_HOMES,
-# ONCE_LOSTSEEN (keys of gone paths reported already this session), ONCE_TARGET and ONCE_OPEN (for a merged
-# condition: the target branch and the branches not in it yet).
+# ONCE_LOSTSEEN (keys of gone paths reported already this session), ONCE_GONE (the ids of lessons that ended
+# earlier this session, "L1 L2": an Ended: for one of them is taken quietly), ONCE_TARGET and ONCE_OPEN (for a
+# merged condition: the target branch and the branches not in it yet).
 
 BEGIN {
   TODAY = ENVIRON["ONCE_TODAY"]
@@ -46,6 +47,8 @@ BEGIN {
   for (i = 1; i <= nb; i++) if ((t = index(b[i], "\t")) > 1) { HOME[substr(b[i], 1, t - 1)] = substr(b[i], t + 1); NHOME++ }
   nb = split(ENVIRON["ONCE_LOSTSEEN"], b, "\n")
   for (i = 1; i <= nb; i++) if (b[i] != "") LOSTSEEN[b[i]] = 1
+  nb = split(ENVIRON["ONCE_GONE"], b, " ")
+  for (i = 1; i <= nb; i++) if (b[i] ~ /^L[0-9]+$/) PASTGONE[substr(b[i], 2) + 0] = 1
 }
 
 { stop_line($0) }
@@ -482,7 +485,10 @@ function end_id(id,   f, n, hit) {
     delete SEEN[f, norm(rule_of(L[f, n]))]
   }
   if (hit) { ENDED = join(ENDED, "L" id); NENDED++; print "forget\tL" id }
-  else TELL = TELL " once has no lesson L" id " to end; check the id in .claude/rules/ and .claude/once/moments.md."
+  # A lesson that ended earlier this session, by its until or an Ended:, is ended already: Claude may only be
+  # saying so after the notice.
+  else if (!((id + 0) in PASTGONE))
+    TELL = TELL " once has no lesson L" id " to end; check the id in .claude/rules/ and .claude/once/moments.md."
 }
 
 # end_at(ref): Ended: <file>:<line>.
