@@ -73,8 +73,8 @@ same "rule 2: quotes and punctuation ignored" "password: '$R'" "password: 'owl'"
 same "rule 2: the fourth word after" "the login is just plain $R" "the login is just plain owl"
 same "rule 2: the fifth word after is out of reach" "the login is just plain old owl" "the login is just plain old owl"
 same "rule 2: another sentence" "Use a password. Then the owl site." "Use a password. Then the owl site."
-same "rule 2: NAME=value" "SANDBOX_NAME=$R" "SANDBOX_NAME=owl"
-same "rule 2: NAME is value" "SANDBOX_NAME is $R today" "SANDBOX_NAME is owl today"
+same "rule 2: NAME=value" "STAGING_PHRASE=$R" "STAGING_PHRASE=owl"
+same "rule 2: NAME is value" "STAGING_PHRASE is $R today" "STAGING_PHRASE is owl today"
 same "rule 2: a small number after a credential word" "pin code $R" "pin code 3000"
 
 # Rules 3 and 4: every other value.

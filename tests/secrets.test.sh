@@ -128,9 +128,9 @@ same "plain-why: kept, with the value removed after the credential word" \
   "- [L1] Use the staging login for sandbox tests | why: its password is [secret removed] and the default one is turned down | from: $from_user | $tail" "$LESSONS"
 leak plain-why LONG FIVE THREE PIN PLAIN
 
-play plain-name "Noted: Previews use the shared sandbox | why: SANDBOX_NAME is owl and it mirrors production | applies: everywhere"
+play plain-name "Noted: Previews use the shared sandbox | why: STAGING_PHRASE is owl and it mirrors production | applies: everywhere"
 same "plain-name: kept, with the value removed after its own variable name" \
-  "- [L1] Previews use the shared sandbox | why: SANDBOX_NAME is [secret removed] and it mirrors production | from: $from_user | $tail" "$LESSONS"
+  "- [L1] Previews use the shared sandbox | why: STAGING_PHRASE is [secret removed] and it mirrors production | from: $from_user | $tail" "$LESSONS"
 leak plain-name LONG FIVE THREE PIN PLAIN
 
 # Naming the variable is how a lesson should refer to a secret: it comes through unchanged.
