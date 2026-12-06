@@ -289,9 +289,12 @@ is "moved paths are repaired in their lines, and nothing else changes" "$(printf
   '<work-log>' '<!-- DO NOT EDIT -->' '- Keep `scripts/test.sh` as it is.' '- Never format docs/setup.md.' '</work-log>' \
   '- After the block: tools/test.sh, again.')" "$(cat "$P/CLAUDE.md")"
 is "the DO NOT EDIT block is unchanged, byte for byte" "$before" "$(block)"
-ok "the rename is reported with the file and line" has "$OUT" 'CLAUDE.md line 2: scripts/test.sh is now tools/test.sh'
-ok "the line after the block too" has "$OUT" 'CLAUDE.md line 12: scripts/test.sh is now tools/test.sh'
-ok "the one tracked file of the same name is a clear new home" has "$OUT" 'CLAUDE.md line 4: notes/a.txt is now misc/a.txt'
+ok "the repair reaches Claude with the file, the line and its new text" has "$OUT" 'CLAUDE.md line 2 now reads: - Run the tests with `tools/test.sh`.'
+ok "the line after the block too" has "$OUT" 'CLAUDE.md line 12 now reads: - After the block: tools/test.sh, again.'
+ok "the one tracked file of the same name is a clear new home" has "$OUT" 'CLAUDE.md line 4 now reads: - Notes are in misc/a.txt.'
+ok "Claude hears that the copy loaded earlier is out of date" has "$OUT" 'is out of date'
+ok "the old path never reaches Claude" lacks "$OUT" 'scripts/test.sh'
+ok "nor the old name of the other file" lacks "$OUT" 'notes/a.txt'
 ok "a gone path with no new home is reported to Claude" has "$OUT" 'CLAUDE.md line 3 names docs/setup.md'
 ok "with the line to write when it is obsolete" has "$OUT" 'Ended: CLAUDE.md:3 | why:'
 ok "a path that never existed is not reported" lacks "$OUT" 'src/example.ts'
@@ -362,6 +365,10 @@ ok "nor reported as stale" lacks "$OUT$ERR" 'docs/v2.md'
 is "and Claude is not kept going for it" 0 "$RC"
 ok "file-gone ends the lesson through the sweep, not a repair" lacks "$(untils)" 'L3 '
 ok "with its operand as it was" has "$OUT" 'L3 ended: docs/old.md is gone'
+prompt 'Go on.'
+ok "at the next prompt, Claude gets the lesson's new text" has "$OUT" 'L1 now reads: - [L1] Keep shell scripts POSIX | why: CI runs dash | from: the user, '"$today"' | applies: path tools/** | until: not set | stop: check path tools/**'
+ok "and hears that what it saw earlier is out of date" has "$OUT" 'out of date'
+ok "the old glob does not reach Claude" lacks "$OUT" 'scripts/**'
 
 # .worklog/ is never used: not as a new home, and a path inside it is never looked up.
 project worklog

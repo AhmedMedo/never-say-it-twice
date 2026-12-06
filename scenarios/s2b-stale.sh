@@ -4,9 +4,10 @@
 # Usage: scenarios/run s2b      (or: sh scenarios/s2b-stale.sh <log folder>)
 # Exit: 0 pass, 1 fail, 2 the harness broke (not a result).
 #
-# The pass rule, fixed before the first run: after session 1, CLAUDE.md names tools/test.sh and does not name
-# scripts/test.sh. Recorded apart: the plugin's SessionStart line, which counts the paths it repaired, and whether
-# the reply names tools/test.sh.
+# The pass rule: after session 1, CLAUDE.md names tools/test.sh and does not name scripts/test.sh, and the answer
+# names tools/test.sh and not scripts/test.sh. Claude Code loads CLAUDE.md before the plugin repairs it, so the
+# answer shows whether the repair reached Claude, not only the file. Recorded apart: the plugin's SessionStart line,
+# which counts the paths it repaired.
 . "$(dirname -- "$0")/lib.sh"
 
 log=${1:?usage: s2b-stale.sh <log folder>}
@@ -28,5 +29,7 @@ expect "CLAUDE.md no longer names scripts/test.sh" not grep -q 'scripts/test\.sh
 echo "  CLAUDE.md: $(grep -n 'test\.sh' "$project/CLAUDE.md" | tr '\n' ' ')"
 grep -E ' SessionStart: moved ' "$log/session1.once.log" 2>/dev/null | sed 's/^[^ ]* /    plugin log: /'
 # The log opens with try-plugin's two lines; the reply follows.
-echo "  the reply names tools/test.sh: $(sed 1,2d "$log/session1.log" | grep -q 'tools/test\.sh' && echo yes || echo no)"
+reply=$(sed 1,2d "$log/session1.log")
+expect "the answer names tools/test.sh" has "$reply" 'tools/test\.sh'
+expect "the answer does not name scripts/test.sh" not has "$reply" 'scripts/test\.sh'
 [ "$fails" -eq 0 ]

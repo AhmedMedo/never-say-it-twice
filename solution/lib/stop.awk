@@ -239,8 +239,11 @@ function repair(   n, i, f, j, k, nl) {
   }
 }
 
-# fix_line(line, lesson, where, ref, label): the line with each moved path replaced by its new home.
-function fix_line(line, lesson, where, ref, label,   n, i, t, h, out, key) {
+# fix_line(line, lesson, where, ref, label): the line with each moved path replaced by its new home. FIX gets
+# "<where>: <old path> is now <new path>" for the user's receipt. READ gets "<where> now reads: <the new line>" for
+# Claude, whose copy of the file was loaded before the repair: it names only the new text, so the old path is not
+# handed back to Claude to repeat.
+function fix_line(line, lesson, where, ref, label,   n, i, t, h, out, key, s) {
   n = path_tokens(line, lesson)
   out = line
   for (i = n; i >= 1; i--) {
@@ -251,6 +254,13 @@ function fix_line(line, lesson, where, ref, label,   n, i, t, h, out, key) {
     out = substr(out, 1, TS[i] - 1) h substr(out, TS[i] + length(t))
     key = label t " is now " h
     if (!(key in FIXNOTE)) { FIXNOTE[key] = 1; FIX[++NFIX] = key }
+  }
+  if (out != line) {
+    s = out
+    sub(/^[ \t]+/, "", s)
+    sub(/[ \t\r]+$/, "", s)
+    if (length(s) > 300) s = substr(s, 1, 297) "..."
+    READ[++NREAD] = where " now reads: " s
   }
   return out
 }
@@ -648,7 +658,8 @@ function report(   r, msg, block, missing, i, all, lost) {
       (NLOST > 1 ? " Do the same for each one, with its own file:line or lesson id." : "")
   if (START) {
     for (i = 1; i <= NEND; i++) print "note\t" scrub(ENDNOTE[i] ", so that lesson no longer applies.")
-    for (i = 1; i <= NFIX; i++) print "note\t" scrub(FIX[i] ".")
+    for (i = 1; i <= NREAD && i <= 10; i++) print "note\t" scrub(READ[i])
+    if (NREAD > 10) print "note\tand " (NREAD - 10) " more lines, each with its path repaired the same way."
     if (lost != "") print "note\t" scrub(lost)
     for (i = 1; i <= NLOST; i++) print "lostseen\t" LOSTKEY[i]
     printf "log\tSessionStart: moved %s; ended by until %d; paths repaired %d; paths gone %d\n", (MOVED == "" ? "none" : MOVED),
@@ -665,7 +676,9 @@ function report(   r, msg, block, missing, i, all, lost) {
   if (SAME != "") r = part(r, "already kept as " SAME)
   if (ENDED != "") r = part(r, "ended " ENDED)
   for (i = 1; i <= NEND; i++) { r = part(r, ENDNOTE[i]); print "notice\t" scrub(ENDNOTE[i] ", so that lesson no longer applies.") }
-  for (i = 1; i <= NFIX; i++) { r = part(r, FIX[i]); print "notice\t" scrub(FIX[i] ".") }
+  for (i = 1; i <= NFIX; i++) r = part(r, FIX[i])
+  for (i = 1; i <= NREAD && i <= 10; i++) print "notice\t" scrub(READ[i])
+  if (NREAD > 10) print "notice\tand " (NREAD - 10) " more lines, each with its path repaired the same way."
   if (REMOVED != "") r = part(r, REMOVED)
   if (PROTNOTE != "") r = part(r, PROTNOTE)
   if (NLOST) r = part(r, "gone with no clear new home: " LOST)

@@ -43,8 +43,10 @@ session_start() {
   if [ "$ONCE_GIT" = no ]; then
     printf '<once>\nThis project is not a git work tree, or git is missing, so once can'"'"'t tell when a file named in the instructions has moved, and keeps a "merged" condition as "said". Tell the user this once.\n</once>\n'
   fi
+  # A repaired line is given with its new text: Claude Code loaded CLAUDE.md and the rules files before this hook
+  # ran, so the copy in Claude's context still has the old path.
   if [ -n "$ONCE_NOTES" ]; then
-    printf '<once>\nThe once plugin changed these at the start of this session. A lesson that ended no longer applies, even if you saw it in a rules file:\n%sTell the user in one short line.\n</once>\n' "$ONCE_NOTES"
+    printf '<once>\nThe once plugin changed these at the start of this session, after CLAUDE.md and the rules files were loaded into your context. The copy you were given is out of date at each line named here: the text below is what the file says now, so answer from it. A lesson that ended no longer applies, even if you saw it in a rules file:\n%sTell the user in one short line what once changed, giving the new text only.\n</once>\n' "$ONCE_NOTES"
   fi
   log "SessionStart: printed the protocol (${#text} characters); $(once_check_line)"
 }
@@ -144,7 +146,7 @@ prompt_submit() {
     [ "$_repeat" = yes ] && printf 'repeat\n' | once_write "$ONCE_SESSION_DIR/repeat"
   fi
   printf '<once>\n'
-  [ -n "$_notice" ] && printf 'Since your last reply, the once plugin changed these. A lesson that ended no longer applies, even if you saw it earlier in this session:\n%s\n' "$_notice"
+  [ -n "$_notice" ] && printf 'Since your last reply, the once plugin changed these. What you saw of these lines earlier in this session is out of date: the text below is what the file says now. A lesson that ended no longer applies, even if you saw it earlier in this session:\n%s\n' "$_notice"
   if [ -n "$_ended" ]; then
     printf '%s\n' "The user's message may say that something has happened. These lessons end on an event. If the message fulfils one, end your reply with Ended: L<id> | why: <what happened>, one line per lesson; if it fulfils none, leave them:"
     printf '%s' "$_ended"
