@@ -8,6 +8,7 @@
 #   remove <file>                the file's last lesson ended or moved away
 #   other <k> <shown name>       move ONCE_NEW/other-<k> over the k-th file of ONCE_OTHERS, a file that is not ours
 #   forget L<n>                  the lesson ended: drop its counters from state
+#   failcount <checksum>         a command failed this turn and did not succeed later: count this session in state
 #   ended <n>                    count n more ended lessons in state
 #   lostseen <key>               a gone path was reported: don't report it again this session
 #   note <line>                  at session start: a line for Claude, to pass on to the user
@@ -29,7 +30,10 @@
 # already continuing), ONCE_OTHERS (the project's own instruction files, lib/endings.sh), ONCE_MET, ONCE_HOMES,
 # ONCE_LOSTSEEN (keys of gone paths reported already this session), ONCE_GONE (the ids of lessons that ended
 # earlier this session, "L1 L2": an Ended: for one of them is taken quietly), ONCE_TARGET and ONCE_OPEN (for a
-# merged condition: the target branch and the branches not in it yet).
+# merged condition: the target branch and the branches not in it yet), ONCE_TURN (the turn's record of Bash
+# commands, in order: "fail <checksum> <exit> <command>" and "ok <checksum> <command>", the commands scrubbed),
+# ONCE_FAILCOUNTED (the checksums counted in state this session) and ONCE_STATE (the state file, for the counts).
+# A lesson marked learned: failure is filed only as the record allows (see fail_noted), never as the reply claims.
 
 BEGIN {
   TODAY = ENVIRON["ONCE_TODAY"]
@@ -49,6 +53,7 @@ BEGIN {
   for (i = 1; i <= nb; i++) if (b[i] != "") LOSTSEEN[b[i]] = 1
   nb = split(ENVIRON["ONCE_GONE"], b, " ")
   for (i = 1; i <= nb; i++) if (b[i] ~ /^L[0-9]+$/) PASTGONE[substr(b[i], 2) + 0] = 1
+  read_turn()
 }
 
 { stop_line($0) }
@@ -64,6 +69,7 @@ END {
   sweep()
   for (i = 1; i <= NE; i++) file_ended(i)
   for (i = 1; i <= NN; i++) file_noted(i)
+  if (!START) for (i = 1; i <= NFAIL; i++) if (!(FAILCK[i] in FAILCOUNTED)) print "failcount\t" FAILCK[i]
   save("once.md")
   for (i = 1; i <= NPF; i++) save(PF[i])
   save("moments.md")
@@ -111,6 +117,7 @@ function stop_line(line,   t, kind, body, n, seg, k, f, key, fld, v) {
   SAW++
   if (kind == "N") {
     if (fld["text"] == "" || fld["text"] ~ /^<.*>$/) return
+    if (tolower(fld["learned"]) ~ /fail/) LEARNED++
     NN++
     for (key in fld) N[NN, key] = fld[key]
   } else {
@@ -347,7 +354,7 @@ function relocate(   i, j, f, n, a, d, files) {
 }
 
 # file_noted(i): scrubs, checks and files the i-th Noted: line.
-function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, w, f, line, from, key, id) {
+function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, w, f, line, from, key, id, failure) {
   bad = 0
   names = ""
   rule = scrub(N[i, "text"])
@@ -377,6 +384,14 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
     TELL = TELL " once did not keep \"" rule "\": a lesson needs a why. Write the Noted: line again with why: <the reason>."
     return
   }
+  failure = tolower(N[i, "learned"]) ~ /fail/
+  if (failure) {
+    failure = fail_noted(rule " | " why)
+    if (!failure) return
+    if (failure == 2) stp = ""
+    applies = fail_fill(failure, applies, stp, rule " | " why)
+    stp = FILL_STOP
+  }
   if (stp != "") {
     if (!stop_parse(stp)) {
       NDROP++
@@ -405,6 +420,8 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
     return
   }
   from = from_field(who, when)
+  if (failure == 1) { from = "failed command, " TODAY ", fix seen working"; FAILSEEN = join(FAILSEEN, "L" next_id) }
+  else if (failure == 2) { from = "failed command, " TODAY ", fix not verified"; FAILNV = join(FAILNV, "L" next_id) }
   line = "- [L" next_id "] " rule " | why: " why " | from: " from " | applies: " applies " | until: " until
   if (stp != "") { line = line " | stop: " stp; STOPPED = 1 }
   add_line(f, line, next_id)
@@ -439,6 +456,156 @@ function said(id) {
   SAIDIDS = join(SAIDIDS, "L" id)
   print "said\tL" id
 }
+
+# read_turn(): reads the turn's record (ONCE_TURN) and the counts in state. Sets NFAIL and FAILCK[1..NFAIL], the
+# commands that failed this turn and did not succeed later, in the order they first failed, with FAILCMD, FAILEXIT
+# and FAILNOW (the sessions it has failed in, this one included); NOK and OKCMD[1..NOK], the commands that do
+# something and succeeded after the first of those failures; and FAILGREEN, the failed commands that did succeed
+# later in the turn (normal work, such as a red test going green).
+function read_turn(   n, ln, i, f, k, ck, first, line, seen, nf, n2, green) {
+  NFAIL = NOK = FAILGREEN = 0
+  n = split(ENVIRON["ONCE_TURN"], ln, "\n")
+  if (n > 200) n = 200
+  nf = 0
+  for (i = 1; i <= n; i++) {
+    k = split(ln[i], f, "\t")
+    if (f[1] == "fail" && k >= 4 && f[2] ~ /^[0-9]+$/) {
+      ck = f[2]
+      if (!(ck in FPOS)) { FPOS[ck] = i; FORDER[++nf] = ck; FCMD[ck] = f[4] }
+      FEX[ck] = f[3]
+      FLAST[ck] = i
+    } else if (f[1] == "ok" && k >= 3 && f[2] ~ /^[0-9]+$/) {
+      OKAT[i] = f[2]
+      OKTEXT[i] = f[3]
+    }
+  }
+  first = 0
+  for (k = 1; k <= nf; k++) {
+    ck = FORDER[k]
+    green = 0
+    for (i = FLAST[ck] + 1; i <= n; i++) if ((i in OKAT) && OKAT[i] == ck) green = 1
+    if (green) { FAILGREEN++; continue }
+    FAILCK[++NFAIL] = ck
+    FAILCMD[NFAIL] = FCMD[ck]
+    FAILEXIT[NFAIL] = FEX[ck]
+    if (!first || FPOS[ck] < first) first = FPOS[ck]
+  }
+  if (!NFAIL) return
+  n2 = split(ENVIRON["ONCE_FAILCOUNTED"], f, "\n")
+  for (i = 1; i <= n2; i++) if (f[i] != "") FAILCOUNTED[f[i]] = 1
+  if (ENVIRON["ONCE_STATE"] != "") {
+    while ((getline line < ENVIRON["ONCE_STATE"]) > 0)
+      if (line ~ /^failed [0-9]+: [0-9]+/) {
+        ck = substr(line, 8, index(line, ":") - 8)
+        STATEN[ck] = substr(line, index(line, ":") + 2) + 0
+      }
+    close(ENVIRON["ONCE_STATE"])
+  }
+  for (k = 1; k <= NFAIL; k++) {
+    ck = FAILCK[k]
+    FAILNOW[k] = STATEN[ck] + ((ck in FAILCOUNTED) ? 0 : 1)
+    if (FAILNOW[k] >= 2) FAILTWO = 1
+  }
+  for (i = first + 1; i <= n; i++) {
+    if (!(i in OKAT) || (OKAT[i] in seen)) continue
+    seen[OKAT[i]] = 1
+    OKCMD[++NOK] = OKTEXT[i]
+  }
+}
+
+# fail_noted(text): decides, from the turn's record, what a lesson marked learned: failure gets. 1: it names a
+# command that ran and succeeded after the failure (fix seen working, its stop kept). 2: it names none, and a
+# command that failed this turn has now failed in two sessions (filed as a fact, fix not verified, no stop). 0:
+# not filed: no failure recorded this turn, or a first failure with no fix seen (the counter still goes up).
+function fail_noted(text,   k) {
+  if (!NFAIL) {
+    FAILNOTE = FAILGREEN ? "the command that failed succeeded later in the turn" : "no failed command was recorded this turn"
+    FAILLOG = "no failure recorded, not kept"
+    return 0
+  }
+  text = cmd_text(text)
+  for (k = 1; k <= NOK; k++) if (names_cmd(text, OKCMD[k])) return 1
+  if (FAILTWO) return 2
+  FAILNOTE = "first failure, no fix seen (once counts it, and keeps such a lesson when the command fails in another session)"
+  FAILLOG = "first failure, not kept"
+  return 0
+}
+
+# fail_fill(outcome, applies, stp, text): what the hook fills in on a failure lesson from the turn's record. Returns
+# the applies field with "cmd <start of the failing command>" added when it has no cmd clause, unless it is
+# everywhere (that already reaches every moment, and "everywhere; cmd" would narrow it to the command). Sets
+# FILL_STOP to the stop: the lesson's own, else, only when the fix was seen working (outcome 1), "check cmd <start
+# of the failing command>". The failing command is the one the lesson names, else the first that failed.
+function fail_fill(outcome, applies, stp, text,   k, c, start, has, w, n, i) {
+  FILL_STOP = stp
+  text = cmd_text(text)
+  c = FAILCMD[1]
+  for (k = 1; k <= NFAIL; k++) {
+    split(FAILCMD[k], w, "; ")
+    if (names_cmd(text, w[1])) { c = FAILCMD[k]; break }
+  }
+  split(c, w, "; ")
+  n = split(w[1], w, " ")
+  start = ""
+  for (i = 1; i <= n && i <= 3; i++) start = start (i > 1 ? " " : "") w[i]
+  if (start == "" || index(start, "[secret removed]") || start ~ /[;&|<>()`"'\\$]/) return applies
+  if (outcome == 1 && stp == "") FILL_STOP = "check cmd " start
+  scope(applies)
+  if (SCOPE == "everywhere" || SCOPE == "bad") return applies
+  has = 0
+  for (k = 1; k <= SC_N; k++) if (SC_KIND[k] == "cmd") has = 1
+  return has ? applies : applies "; cmd " start
+}
+
+# cmd_text(s): text with the marks around commands taken off and spaces squeezed, for names_cmd.
+function cmd_text(s) {
+  gsub(/[`"']/, "", s)
+  gsub(/[ \t]+/, " ", s)
+  gsub(/(^| )[.]\//, " ", s)
+  return " " s " "
+}
+
+# names_cmd(text, cmd): 1 when the text holds every part of the command ("a; b") as whole words.
+function names_cmd(text, cmd,   n, p, i, c, rest, at, ok) {
+  n = split(cmd, p, "; ")
+  if (n == 0) return 0
+  for (i = 1; i <= n; i++) {
+    c = p[i]
+    gsub(/[`"']/, "", c)
+    gsub(/[ \t]+/, " ", c)
+    sub(/^ /, "", c)
+    sub(/ $/, "", c)
+    if (c == "" || index(c, "[secret removed]")) return 0
+    rest = text
+    ok = 0
+    while ((at = index(rest, c)) > 0) {
+      if (substr(rest, at - 1, 1) ~ /[ (]/ && substr(rest, at + length(c), 1) ~ /[ ).,:;!?]/) { ok = 1; break }
+      rest = substr(rest, at + 1)
+    }
+    if (!ok) return 0
+  }
+  return 1
+}
+
+# fail_ask(): the message that keeps Claude going once after commands failed and did not succeed later this turn.
+function fail_ask(   m, k, many, seen) {
+  many = NFAIL > 1
+  m = (many ? "Commands failed" : "A command failed") " this turn and did not succeed later: "
+  for (k = 1; k <= NFAIL && k <= 3; k++) m = m (k > 1 ? ", " : "") "`" short(FAILCMD[k]) "` (exit " FAILEXIT[k] ")"
+  m = m "."
+  if (NOK) {
+    seen = ""
+    for (k = 1; k <= NOK && k <= 5; k++) seen = seen (k > 1 ? ", " : "") "`" short(OKCMD[k]) "`"
+    m = m " Seen to succeed after " (many ? "them" : "it") ": " seen "."
+  } else m = m " No command was seen to succeed after " (many ? "them" : "it") "."
+  m = m " If the failure taught you how this project really works, end your reply with: Noted: <what fails and why> |" \
+    " why: <the reason> | applies: task <keywords>; cmd " short(FAILCMD[1]) " | learned: failure. Name a working way only" \
+    " if it is among the commands seen to succeed, and then add | stop: check cmd " short(FAILCMD[1]) "." \
+    " If it was a one-off, say so in one line."
+  return m
+}
+
+function short(c) { return length(c) > 120 ? substr(c, 1, 117) "..." : c }
 
 # from_field(who, when): who said it and when, with the day it was noted when that differs. Without a who, the
 # person typing, named by git when git has a name. Never a git name for a decision the user reported.
@@ -683,7 +850,11 @@ function report(   r, msg, block, missing, i, all, lost) {
   if (PROTNOTE != "") r = part(r, PROTNOTE)
   if (NLOST) r = part(r, "gone with no clear new home: " LOST)
   if (NDROP) r = part(r, "left out " NDROP " lesson" (NDROP > 1 ? "s" : "") " (a secret value, no why, or a path it can't use)")
+  if (FAILSEEN != "") r = part(r, "learned from a failed command, fix seen working: " FAILSEEN)
+  if (FAILNV != "") r = part(r, "learned from a failed command, fix not verified: " FAILNV " (kept as a fact, with no stop)")
+  if (FAILNOTE != "") r = part(r, "did not keep the lesson from a failed command: " FAILNOTE)
   msg = TELL
+  if (NFAIL && !LEARNED) msg = msg " " fail_ask()
   missing = unnamed(ENVIRON["ONCE_NAMES"])
   if (missing != "")
     msg = msg " The user's last message held the value of " missing " from the project's .env files, and no lesson this turn names " \
@@ -699,9 +870,12 @@ function report(   r, msg, block, missing, i, all, lost) {
   else if (r != "") print "json\t{\"systemMessage\":" json_str(scrub("once " r)) "}"
   if (block) for (i = 1; i <= NLOST; i++) print "lostseen\t" LOSTKEY[i]
   printf "log\tStop: kept %s; moved %s; ended %s; ended by until %d; paths repaired %d; paths gone %d; lines removed %s; " \
-    "left out %d; already kept %s; stop added %s; said again %s; lasting flag %s; repeat flag %s; kept going %s\n",
+    "left out %d; already kept %s; stop added %s; said again %s; lasting flag %s; repeat flag %s; failures %d; " \
+    "failure lesson %s; kept going %s\n",
     (all == "" ? "none" : all), (MOVED == "" ? "none" : MOVED), (ENDED == "" ? "none" : ENDED), NEND, NFIX, NLOST,
     (REMOVED == "" ? "none" : REMOVED), NDROP, (SAME == "" ? "none" : SAME), (ARMED == "" ? "none" : ARMED),
     (SAIDIDS == "" ? "none" : SAIDIDS), (ENVIRON["ONCE_LASTING"] == "yes" ? "yes" : "no"),
-    (ENVIRON["ONCE_REPEAT"] == "yes" ? "yes" : "no"), (block ? "yes" : "no")
+    (ENVIRON["ONCE_REPEAT"] == "yes" ? "yes" : "no"), NFAIL,
+    (FAILSEEN != "" ? "seen working " FAILSEEN : FAILNV != "" ? "not verified " FAILNV : FAILLOG != "" ? FAILLOG : "none"),
+    (block ? "yes" : "no")
 }

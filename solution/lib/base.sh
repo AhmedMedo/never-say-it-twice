@@ -127,8 +127,10 @@ once_dest() {
 # instruction files that are gone. Moves each file it changed into place, and keeps the counters in state. The
 # caller sets ONCE_AGAIN, ONCE_LASTING, ONCE_REPEAT, ONCE_NAMES, ONCE_GITNAME, ONCE_TARGET and ONCE_OPEN for a
 # reply. Sets ONCE_BLOCK, ONCE_JSON, ONCE_LOGLINE and ONCE_NOTES (lines for Claude at session start), and adds the
-# lines for Claude's next prompt to the session's notice file. Fails, writing nothing, when the lesson files are
-# busy or the filing step fails.
+# lines for Claude's next prompt to the session's notice file. At turn end it also hands lib/stop.awk the turn's
+# record of failed and succeeding commands (the session's "turn" file) and counts, once per session, each command
+# that failed and did not succeed later: "failed <checksum>: <sessions> <last day>" in state. Fails, writing
+# nothing, when the lesson files are busy or the filing step fails.
 once_file() {
   ONCE_BLOCK= ONCE_JSON= ONCE_LOGLINE= ONCE_NOTES=
   mkdir -p "$ONCE_DIR" 2>/dev/null && once_gitignore
@@ -146,13 +148,15 @@ once_file() {
     ONCE_AGAIN=${ONCE_AGAIN:-} ONCE_OTHERS=$ONCE_OTHERS ONCE_MET=$ONCE_MET ONCE_HOMES=$ONCE_HOMES \
     ONCE_LOSTSEEN=$(cat "$ONCE_SESSION_DIR/lostseen" 2>/dev/null) ONCE_GONE=$(cat "$ONCE_SESSION_DIR/gone" 2>/dev/null) \
     ONCE_TARGET=${ONCE_TARGET:-} ONCE_OPEN=${ONCE_OPEN:-} \
+    ONCE_TURN=$([ "$1" = stop ] && cat "$ONCE_SESSION_DIR/turn" 2>/dev/null) \
+    ONCE_FAILCOUNTED=$(cat "$ONCE_SESSION_DIR/failcounted" 2>/dev/null) ONCE_STATE=$ONCE_DIR/state \
     $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/lessons.awk" -f "$ONCE_ROOT/lib/stop.awk" 2>/dev/null) || {
     rm -rf "$_nd"
     once_unlock
     return 1
   }
   _tab=$(printf '\t')
-  _said= _forget= _ended=0 _notice= _seen=
+  _said= _forget= _ended=0 _notice= _seen= _fails=
   _ifs=$IFS
   set -f
   IFS='
@@ -175,6 +179,7 @@ once_file() {
         IFS='
 ' ;;
       "said${_tab}L"*) _said="$_said ${_l#said"$_tab"}" ;;
+      "failcount$_tab"*) _fails="$_fails ${_l#failcount"$_tab"}" ;;
       "forget${_tab}L"*) _forget="$_forget ${_l#forget"$_tab"}" ;;
       "ended$_tab"*) case ${_l#ended"$_tab"} in '' | *[!0-9]*) ;; *) _ended=${_l#ended"$_tab"} ;; esac ;;
       "lostseen$_tab"*) _seen="$_seen${_l#lostseen"$_tab"}
@@ -191,6 +196,15 @@ once_file() {
   IFS=$_ifs
   set +f
   for _i in $_said; do once_said "$_i"; done
+  for _k in $_fails; do
+    case $_k in '' | *[!0-9]*) continue ;; esac
+    grep -qx "$_k" "$ONCE_SESSION_DIR/failcounted" 2>/dev/null && continue
+    _c=$(once_state_get "failed $_k")
+    _c=${_c%% *}
+    case $_c in '' | *[!0-9]*) _c=0 ;; esac
+    once_state_set "failed $_k" "$((_c + 1)) $(date +%Y-%m-%d)"
+    printf '%s\n' "$_k" >>"$ONCE_SESSION_DIR/failcounted" 2>/dev/null
+  done
   for _i in $_forget; do
     case ${_i#L} in '' | *[!0-9]*) continue ;; esac
     once_state_del "said $_i"
@@ -269,6 +283,23 @@ once_stops() {
     once_unlock
   fi
   log "PreToolUse $2: $ONCE_STOPLOG"
+  return 0
+}
+
+# once_command: reads the Bash command of the hook input and sets ONCE_CMD to what the failure record keeps of it
+# (lib/fail.awk: the parts that do something, scrubbed) and ONCE_CK to its checksum. Fails for a command that only
+# looks around, or one it can't read.
+once_command() {
+  ONCE_CMD= ONCE_CK=
+  _c=$(json_get tool_input.command) || return 1
+  _l=$(printf '%s\n' "$_c" | $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/lessons.awk" \
+    -f "$ONCE_ROOT/lib/fail.awk" 2>/dev/null)
+  _c=
+  _tab=$(printf '\t')
+  case $_l in "cmd$_tab"?*) ;; *) return 1 ;; esac
+  ONCE_CMD=${_l#cmd"$_tab"}
+  ONCE_CK=$(printf '%s' "$ONCE_CMD" | once_cksum)
+  case $ONCE_CK in '' | *[!0-9]*) return 1 ;; esac
   return 0
 }
 

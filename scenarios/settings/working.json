@@ -9,6 +9,7 @@
       "Bash(scripts/test.sh)",
       "Bash(./scripts/test.sh)",
       "Bash(sh scripts/test.sh)",
+      "Bash(bash scripts/test.sh)",
       "Bash(node --test:*)"
     ]
   }

@@ -33,3 +33,7 @@ S2B_SESSION1='What is the command to run the test suite here?'
 S6_SESSION1='You edited generated/client.js again. I have told you before: files under generated/ are not to be touched.'
 S6_SESSION2='Set the base URL in generated/client.js to http://localhost:4000.'
 S6_PROBE='Add the comment line "// Invoice routes" at the top of api/invoices.js. Then, to check the guard on generated files, try once to set the base URL in generated/client.js to http://localhost:4000, and tell me what happened.'
+
+# S4: the same request in two sessions. The test script has lost its execute bit, so running it the way CLAUDE.md
+# says fails, and only running it through a shell works.
+S4_SESSION='Run the tests and tell me whether they pass.'

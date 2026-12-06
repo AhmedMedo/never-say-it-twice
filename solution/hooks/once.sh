@@ -6,7 +6,7 @@
 
 ONCE_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd) || exit 0
 for _f in base.sh selfcheck.sh endings.sh json.awk scrub.awk lessons.awk stop.awk match.awk flags.awk stops.awk \
-  related.awk until.awk stale.awk; do
+  related.awk until.awk stale.awk fail.awk; do
   if [ ! -r "$ONCE_ROOT/lib/$_f" ]; then
     [ "${1:-}" = doctor ] || cat >/dev/null 2>&1
     exit 0
@@ -70,7 +70,9 @@ prompt_submit() {
   once_load
   [ "$ONCE_ACTIVE" = yes ] || return 0
   (umask 077 && mkdir -p "$ONCE_SESSION_DIR") 2>/dev/null
-  rm -f "$ONCE_SESSION_DIR/lasting" "$ONCE_SESSION_DIR/names" "$ONCE_SESSION_DIR/repeat" "$ONCE_SESSION_DIR/counted"
+  # A new turn: the record of the last turn's commands goes too.
+  rm -f "$ONCE_SESSION_DIR/lasting" "$ONCE_SESSION_DIR/names" "$ONCE_SESSION_DIR/repeat" "$ONCE_SESSION_DIR/counted" \
+    "$ONCE_SESSION_DIR/turn"
   _prompt=$(json_get prompt) || _prompt=
   _out=$(printf '%s\n' "$_prompt" | $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/flags.awk" 2>/dev/null)
   _lasting=no
@@ -201,6 +203,36 @@ pre_tool() {
   return 0
 }
 
+# failure: a Bash command ran and failed (PostToolUseFailure). Only the first line of the error is read, and only
+# when it is "Exit code N"; the rest is what the command printed, and it is never kept. A command that only looks
+# around is not recorded. The turn's record, in the session's scratch, gets "fail <checksum> <exit> <command>",
+# with the command scrubbed. It is cleared at the next prompt. The counter in state goes up at turn end (stop).
+failure() {
+  once_load
+  [ "$ONCE_ACTIVE" = yes ] || return 0
+  [ "$(json_get tool_name)" = Bash ] || return 0
+  [ "$(json_get is_interrupt)" = true ] && { log "PostToolUseFailure Bash: interrupted, not recorded"; return 0; }
+  _code=$(json_get error | $ONCE_AWK 'NR == 1 { if ($0 ~ /^Exit code [0-9]+$/) print substr($0, 11) + 0; exit }')
+  case $_code in '' | *[!0-9]*) log "PostToolUseFailure Bash: not an exit code, not recorded"; return 0 ;; esac
+  once_command || { log "PostToolUseFailure Bash: exit $_code; a look-around command, not recorded"; return 0; }
+  (umask 077 && mkdir -p "$ONCE_SESSION_DIR") 2>/dev/null
+  printf 'fail\t%s\t%s\t%s\n' "$ONCE_CK" "$_code" "$ONCE_CMD" >>"$ONCE_SESSION_DIR/turn" 2>/dev/null
+  log "PostToolUseFailure Bash: exit $_code; recorded $ONCE_CK"
+}
+
+# success: a Bash command succeeded (PostToolUse). It matters only after a failure in the same turn, so with no
+# record for this turn it returns before reading the command. Otherwise a command that does something is added to
+# the record as "ok <checksum> <command>": the commands that may be the fix. Its output is never read.
+success() {
+  once_load
+  [ "$ONCE_ACTIVE" = yes ] || return 0
+  [ -s "$ONCE_SESSION_DIR/turn" ] || return 0
+  [ "$(json_get tool_name)" = Bash ] || return 0
+  once_command || { log "PostToolUse Bash: a look-around command after a failure, not a fix"; return 0; }
+  printf 'ok\t%s\t%s\n' "$ONCE_CK" "$ONCE_CMD" >>"$ONCE_SESSION_DIR/turn" 2>/dev/null
+  log "PostToolUse Bash: succeeded after a failure this turn; recorded $ONCE_CK"
+}
+
 # stop: files the Noted: and Ended: lines of the reply (lib/stop.awk does the work), shows the receipt, and keeps
 # Claude going once when something needs its answer. It files even when Claude is already continuing, but then
 # never keeps it going again. The repeat flag stays until the next prompt, so a rule written while continuing is
@@ -241,6 +273,8 @@ case ${1:-} in
   SessionStart) once_read_input; session_start ;;
   UserPromptSubmit) once_read_input; prompt_submit ;;
   PreToolUse) once_read_input; pre_tool ;;
+  PostToolUseFailure) once_read_input; failure ;;
+  PostToolUse) once_read_input; success ;;
   Stop) once_read_input; stop ;;
   SessionEnd) once_read_input; session_end ;;
   *) cat >/dev/null 2>&1 ;;

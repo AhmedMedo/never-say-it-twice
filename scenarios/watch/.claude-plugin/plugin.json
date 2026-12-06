@@ -1,0 +1,5 @@
+{
+  "name": "once-watch",
+  "version": "0.0.1",
+  "description": "Scenario harness only, never part of once: records which Bash commands a session tried, and how each ended."
+}
