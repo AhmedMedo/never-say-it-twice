@@ -85,7 +85,7 @@ once_temp_base() {
 # once_gitignore: keeps state, scratch and the lock out of commits; the lesson files stay shared.
 once_gitignore() {
   [ -f "$ONCE_DIR/.gitignore" ] && return 0
-  printf '# Written by the once plugin. These stay local; commit the lesson files beside them.\nstate\ntmp/\n.lock/\n' |
+  printf '# Written by the once plugin. These stay local; commit the lesson files beside them.\nstate\ntmp/\n.lock/\n.new.*/\n' |
     once_write "$ONCE_DIR/.gitignore"
 }
 

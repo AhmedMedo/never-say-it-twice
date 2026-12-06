@@ -4,7 +4,7 @@
 # It fails open: on any error it exits 0 and prints nothing. It exits 2 only on purpose, to keep Claude going.
 
 ONCE_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd) || exit 0
-for _f in base.sh selfcheck.sh json.awk scrub.awk stop.awk flags.awk; do
+for _f in base.sh selfcheck.sh json.awk scrub.awk lessons.awk stop.awk match.awk flags.awk; do
   if [ ! -r "$ONCE_ROOT/lib/$_f" ]; then
     [ "${1:-}" = doctor ] || cat >/dev/null 2>&1
     exit 0
@@ -28,6 +28,11 @@ session_start() {
   once_session_dir
   once_sweep
   once_save_check
+  # After a compaction the lessons shown so far are gone from the context, so each may be shown once more.
+  [ "$(json_get source)" = compact ] && rm -f "$ONCE_SESSION_DIR/shown"
+  # A lesson an earlier version kept in the wrong file moves to the right one, with its id.
+  ONCE_REPLY=
+  once_file start && [ -n "$ONCE_LOGLINE" ] && log "$ONCE_LOGLINE"
   text=$(ONCE_TODAY=$(date +%Y-%m-%d) $ONCE_AWK '{ gsub(/<today>/, ENVIRON["ONCE_TODAY"]); print }' "$ONCE_ROOT/lib/protocol.md" 2>/dev/null) || return 0
   [ -n "$text" ] || return 0
   printf '%s\n' "$text"
@@ -56,7 +61,8 @@ prompt_submit() {
   [ "$ONCE_ACTIVE" = yes ] || return 0
   (umask 077 && mkdir -p "$ONCE_SESSION_DIR") 2>/dev/null
   rm -f "$ONCE_SESSION_DIR/lasting" "$ONCE_SESSION_DIR/names"
-  _out=$(json_get prompt | $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/flags.awk" 2>/dev/null)
+  _prompt=$(json_get prompt) || _prompt=
+  _out=$(printf '%s\n' "$_prompt" | $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/flags.awk" 2>/dev/null)
   _lasting=no
   _names=
   _ifs=$IFS
@@ -71,17 +77,52 @@ prompt_submit() {
   done
   IFS=$_ifs
   set +f
-  if [ "$_lasting" = no ] && [ -z "$_names" ]; then
-    log "UserPromptSubmit: no flag"
+  once_take "$(printf '%s\n' "$_prompt" | once_match prompt)"
+  _prompt=
+  _flag=no
+  [ "$_lasting" = yes ] || [ -n "$_names" ] && _flag=yes
+  if [ "$_flag" = no ] && [ -z "$ONCE_TEXT" ]; then
+    log "UserPromptSubmit: no flag; $ONCE_LOGLINE"
     return 0
   fi
-  printf 'lasting\n' | once_write "$ONCE_SESSION_DIR/lasting"
-  [ -n "$_names" ] && printf '%s\n' "$_names" | once_write "$ONCE_SESSION_DIR/names"
+  if [ "$_flag" = yes ]; then
+    printf 'lasting\n' | once_write "$ONCE_SESSION_DIR/lasting"
+    [ -n "$_names" ] && printf '%s\n' "$_names" | once_write "$ONCE_SESSION_DIR/names"
+  fi
   printf '<once>\n'
   [ "$_lasting" = yes ] && printf '%s\n' "The user's message may hold something to keep for later sessions. If it does, end your reply with the Noted: line or lines of the once protocol. If it holds nothing lasting, end your reply with the words: Nothing to keep."
   [ -n "$_names" ] && printf '%s\n' "The user's message holds the value of $_names from the project's .env files. Never write that value. If it is worth keeping, end your reply with a Noted: line that names $_names instead of the value; if not, end it with the words: Nothing to keep."
+  [ -n "$ONCE_TEXT" ] && printf '%s' "$ONCE_TEXT"
   printf '</once>\n'
-  log "UserPromptSubmit: lasting flag set (lasting words: $_lasting; .env names: ${_names:-none})"
+  log "UserPromptSubmit: lasting flag $_flag (lasting words: $_lasting; .env names: ${_names:-none}); $ONCE_LOGLINE"
+}
+
+# pre_tool: before Claude edits or writes a file in the project, or runs a command, adds the scoped lessons for
+# that file or command that were not shown yet this session (lib/match.awk picks them). It never decides whether
+# the call may run: the output holds context only, and the normal permission flow goes on.
+pre_tool() {
+  once_load
+  [ "$ONCE_ACTIVE" = yes ] || return 0
+  once_path_files
+  if [ -z "$ONCE_FILES" ] && [ ! -f "$ONCE_MOMENTS" ]; then return 0; fi
+  (umask 077 && mkdir -p "$ONCE_SESSION_DIR") 2>/dev/null
+  _tool=$(json_get tool_name) || return 0
+  _new=no
+  case $_tool in
+    Bash)
+      _subj=$(json_get tool_input.command) || return 0
+      _mode=bash ;;
+    Edit | Write | MultiEdit | NotebookEdit)
+      _abs=$(json_get tool_input.file_path) || _abs=$(json_get tool_input.notebook_path) || return 0
+      _subj=$(once_relpath "$_abs") || { log "PreToolUse $_tool: a file outside the project"; return 0; }
+      [ "$_tool" = Write ] && [ ! -e "$_abs" ] && _new=yes
+      _mode=file ;;
+    *) return 0 ;;
+  esac
+  once_take "$(printf '%s\n' "$_subj" | once_match "$_mode" "$_tool" "$_new")"
+  log "PreToolUse $_tool: $ONCE_LOGLINE"
+  [ -n "$ONCE_JSON" ] && printf '%s\n' "$ONCE_JSON"
+  return 0
 }
 
 # stop: files the Noted: and Ended: lines of the reply (lib/stop.awk does the work), shows the receipt, and keeps
@@ -94,50 +135,21 @@ stop() {
   [ -f "$ONCE_SESSION_DIR/lasting" ] && _flag=yes
   _names=$(cat "$ONCE_SESSION_DIR/names" 2>/dev/null)
   rm -f "$ONCE_SESSION_DIR/lasting" "$ONCE_SESSION_DIR/names"
-  _msg=$(json_get last_assistant_message) || { log "Stop: no reply text in the hook input"; return 0; }
-  _again=$(json_get stop_hook_active) || _again=false
-  _git=
-  [ "$ONCE_GIT" = yes ] && _git=$(git -C "$ONCE_PROJECT" config user.name 2>/dev/null)
-  mkdir -p "$ONCE_DIR" 2>/dev/null && once_gitignore
-  once_lock "$ONCE_DIR" || { log "Stop: the lesson files are busy, nothing filed"; return 0; }
-  _nr=$ONCE_DIR/.new-rules.$$
-  _nm=$ONCE_DIR/.new-moments.$$
-  _out=$(printf '%s\n' "$_msg" | ONCE_TODAY=$(date +%Y-%m-%d) ONCE_NEXT=$(once_state_get next) ONCE_GITNAME=$_git \
-    ONCE_RULES=$ONCE_RULES ONCE_MOMENTS=$ONCE_MOMENTS ONCE_NEW_RULES=$_nr ONCE_NEW_MOMENTS=$_nm \
-    ONCE_LASTING=$_flag ONCE_NAMES=$_names ONCE_AGAIN=$_again $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/stop.awk" 2>/dev/null) || {
-    rm -f "$_nr" "$_nm"
-    once_unlock
-    log "Stop: the filing step failed, nothing written"
+  ONCE_REPLY=$(json_get last_assistant_message) || { log "Stop: no reply text in the hook input"; return 0; }
+  ONCE_AGAIN=$(json_get stop_hook_active) || ONCE_AGAIN=false
+  ONCE_GITNAME=
+  [ "$ONCE_GIT" = yes ] && ONCE_GITNAME=$(git -C "$ONCE_PROJECT" config user.name 2>/dev/null)
+  ONCE_LASTING=$_flag ONCE_NAMES=$_names
+  if ! once_file stop; then
+    log "${ONCE_LOGLINE:-Stop: the filing step failed, nothing written}"
     return 0
-  }
-  _tab=$(printf '\t')
-  _block= _json= _logl=
-  _ifs=$IFS
-  set -f
-  IFS='
-'
-  for _l in $_out; do
-    case $_l in
-      "next$_tab"*) case ${_l#next"$_tab"} in '' | *[!0-9]*) ;; *) once_state_set next "${_l#next"$_tab"}" ;; esac ;;
-      "write${_tab}rules") [ -s "$_nr" ] && mkdir -p "${ONCE_RULES%/*}" && mv -f "$_nr" "$ONCE_RULES" ;;
-      "remove${_tab}rules") rm -f "$ONCE_RULES" ;;
-      "write${_tab}moments") [ -s "$_nm" ] && mv -f "$_nm" "$ONCE_MOMENTS" ;;
-      "remove${_tab}moments") rm -f "$ONCE_MOMENTS" ;;
-      "block$_tab"*) _block=${_l#block"$_tab"} ;;
-      "json$_tab"*) _json=${_l#json"$_tab"} ;;
-      "log$_tab"*) _logl=${_l#log"$_tab"} ;;
-    esac
-  done
-  IFS=$_ifs
-  set +f
-  rm -f "$_nr" "$_nm"
-  once_unlock
-  log "$_logl"
-  if [ -n "$_block" ]; then
-    printf '%s\n' "$_block" >&2
+  fi
+  log "$ONCE_LOGLINE"
+  if [ -n "$ONCE_BLOCK" ]; then
+    printf '%s\n' "$ONCE_BLOCK" >&2
     ONCE_EXIT=2
-  elif [ -n "$_json" ]; then
-    printf '%s\n' "$_json"
+  elif [ -n "$ONCE_JSON" ]; then
+    printf '%s\n' "$ONCE_JSON"
   fi
 }
 
@@ -146,6 +158,7 @@ case ${1:-} in
   doctor) once_doctor ;;
   SessionStart) once_read_input; session_start ;;
   UserPromptSubmit) once_read_input; prompt_submit ;;
+  PreToolUse) once_read_input; pre_tool ;;
   Stop) once_read_input; stop ;;
   SessionEnd) once_read_input; session_end ;;
   *) cat >/dev/null 2>&1 ;;

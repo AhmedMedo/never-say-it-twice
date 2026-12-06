@@ -35,7 +35,7 @@ named() {
 
 n=1
 for form in refused working refused refused; do
-  cp "$SCEN/settings/$form.json" "$project/.claude/settings.json" || exit 2
+  set_form "$project" "$form" || exit 2
   echo "  session $n settings: $form"
   run_session "$project" "$log/session$n" "$(s7_prompt $n)" || {
     echo "  harness: session $n ended with an error, see $log/session$n.log"

@@ -92,3 +92,120 @@ once_cksum() {
     { s = $0 "\n"; n = length(s); for (i = 1; i <= n; i++) h = (h * 31 + ord[substr(s, i, 1)]) % 4294967291 }
     END { printf "%.0f\n", h }'
 }
+
+# once_path_files: sets ONCE_FILES to the names of the path files in .claude/rules (once-<area>.md), one per line.
+once_path_files() {
+  ONCE_FILES=
+  for _f in "$ONCE_PROJECT"/.claude/rules/once-*.md; do
+    [ -f "$_f" ] || continue
+    _b=${_f##*/}
+    case $_b in *[!a-z0-9.-]* | *..*) continue ;; esac
+    ONCE_FILES="$ONCE_FILES$_b
+"
+  done
+}
+
+# once_dest <name>: the path of a lesson file that lib/stop.awk names. Any other name fails, so text from a lesson
+# can never point a write elsewhere.
+once_dest() {
+  case $1 in
+    once.md) printf '%s\n' "$ONCE_RULES" ;;
+    moments.md) printf '%s\n' "$ONCE_MOMENTS" ;;
+    once-?*.md)
+      case $1 in *[!a-z0-9.-]* | *..*) return 1 ;; esac
+      printf '%s\n' "$ONCE_PROJECT/.claude/rules/$1" ;;
+    *) return 1 ;;
+  esac
+}
+
+# once_file <stop|start>: files the reply in ONCE_REPLY (empty at session start) with lib/stop.awk, under the
+# lock, and moves each lesson file it changed into place. The caller sets ONCE_AGAIN, ONCE_LASTING, ONCE_NAMES and
+# ONCE_GITNAME for a reply. Sets ONCE_BLOCK, ONCE_JSON and ONCE_LOGLINE. Fails, writing nothing, when the lesson
+# files are busy or the filing step fails.
+once_file() {
+  ONCE_BLOCK= ONCE_JSON= ONCE_LOGLINE=
+  mkdir -p "$ONCE_DIR" 2>/dev/null && once_gitignore
+  once_lock "$ONCE_DIR" || { ONCE_LOGLINE="$1: the lesson files are busy, nothing filed"; return 1; }
+  _nd=$ONCE_DIR/.new.$$
+  rm -rf "$_nd"
+  if ! mkdir "$_nd" 2>/dev/null; then once_unlock; return 1; fi
+  once_path_files
+  _out=$(printf '%s\n' "${ONCE_REPLY:-}" | ONCE_MODE=$1 ONCE_TODAY=$(date +%Y-%m-%d) ONCE_NEXT=$(once_state_get next) \
+    ONCE_GITNAME=${ONCE_GITNAME:-} ONCE_RULESDIR=$ONCE_PROJECT/.claude/rules ONCE_DIR=$ONCE_DIR ONCE_FILES=$ONCE_FILES \
+    ONCE_NEW=$_nd ONCE_LASTING=${ONCE_LASTING:-} ONCE_NAMES=${ONCE_NAMES:-} ONCE_AGAIN=${ONCE_AGAIN:-} \
+    $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/lessons.awk" -f "$ONCE_ROOT/lib/stop.awk" 2>/dev/null) || {
+    rm -rf "$_nd"
+    once_unlock
+    return 1
+  }
+  _tab=$(printf '\t')
+  _ifs=$IFS
+  set -f
+  IFS='
+'
+  for _l in $_out; do
+    case $_l in
+      "next$_tab"*) case ${_l#next"$_tab"} in '' | *[!0-9]*) ;; *) once_state_set next "${_l#next"$_tab"}" ;; esac ;;
+      "write$_tab"*)
+        _n=${_l#write"$_tab"}
+        _d=$(once_dest "$_n") && [ -s "$_nd/$_n" ] && mkdir -p "${_d%/*}" && mv -f "$_nd/$_n" "$_d" ;;
+      "remove$_tab"*) _d=$(once_dest "${_l#remove"$_tab"}") && rm -f "$_d" ;;
+      "block$_tab"*) ONCE_BLOCK=${_l#block"$_tab"} ;;
+      "json$_tab"*) ONCE_JSON=${_l#json"$_tab"} ;;
+      "log$_tab"*) ONCE_LOGLINE=${_l#log"$_tab"} ;;
+    esac
+  done
+  IFS=$_ifs
+  set +f
+  rm -rf "$_nd"
+  once_unlock
+  return 0
+}
+
+# once_match <prompt|file|bash> [tool] [new file: yes|no]: runs lib/match.awk on stdin and prints its lines.
+once_match() {
+  once_path_files
+  ONCE_MATCH=$1 ONCE_TOOL=${2:-} ONCE_NEWFILE=${3:-no} ONCE_FILES=$ONCE_FILES ONCE_RULESDIR=$ONCE_PROJECT/.claude/rules \
+    ONCE_DIR=$ONCE_DIR ONCE_SHOWN=$ONCE_SESSION_DIR/shown ONCE_PROJECT=$ONCE_PROJECT \
+    $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/lessons.awk" -f "$ONCE_ROOT/lib/match.awk" 2>/dev/null
+}
+
+# once_take <lines of match.awk>: adds the ids shown, or loaded by Claude Code, to this session's list, and sets
+# ONCE_TEXT (prompt context), ONCE_JSON (tool context) and ONCE_LOGLINE.
+once_take() {
+  ONCE_TEXT= ONCE_JSON= ONCE_LOGLINE=
+  _ids=
+  _tab=$(printf '\t')
+  _ifs=$IFS
+  set -f
+  IFS='
+'
+  for _l in $1; do
+    case $_l in
+      "show${_tab}L"* | "seen${_tab}L"*)
+        _i=${_l#*"$_tab"}
+        case ${_i#L} in '' | *[!0-9]*) ;; *) _ids="$_ids$_i
+" ;; esac ;;
+      "text$_tab"*) ONCE_TEXT="$ONCE_TEXT${_l#text"$_tab"}
+" ;;
+      "json$_tab"*) ONCE_JSON=${_l#json"$_tab"} ;;
+      "log$_tab"*) ONCE_LOGLINE=${_l#log"$_tab"} ;;
+    esac
+  done
+  IFS=$_ifs
+  set +f
+  [ -n "$_ids" ] && printf '%s' "$_ids" >>"$ONCE_SESSION_DIR/shown" 2>/dev/null
+  return 0
+}
+
+# once_relpath <path>: the path relative to the project root; fails for a path outside the project.
+once_relpath() {
+  case $1 in
+    "$ONCE_PROJECT"/*) printf '%s\n' "${1#"$ONCE_PROJECT"/}"; return 0 ;;
+    /*) ;;
+    *) printf '%s\n' "${1#./}"; return 0 ;;
+  esac
+  _real=$(CDPATH='' cd -- "$ONCE_PROJECT" 2>/dev/null && pwd -P) || return 1
+  case $1 in "$_real"/*) printf '%s\n' "${1#"$_real"/}"; return 0 ;; esac
+  return 1
+}

@@ -137,13 +137,13 @@ is "a lesson that names DOOR_PIN: the turn ends" 0 "$RC"
 # A failed filing step writes nothing.
 project broken
 cp -R "$SOL" "$T/sol-broken"
-printf 'END { print "half a file" > ENVIRON["ONCE_NEW_RULES"]; print "write\\trules"; exit 1 }\n' >"$T/sol-broken/lib/stop.awk"
+printf 'END { print "half a file" > (ENVIRON["ONCE_NEW"] "/once.md"); print "write\\tonce.md"; exit 1 }\n' >"$T/sol-broken/lib/stop.awk"
 HOOKFILE=$T/sol-broken/hooks/once.sh
 hook SessionStart '{"session_id":"t","source":"startup"}'
 stop 'Noted: A rule | why: a reason here | applies: everywhere'
 ok "no lesson file when the filing step fails" test ! -e "$RULES"
 is "and the hook still exits 0" 0 "$RC"
-ok "no half-written file is left behind" test -z "$(find "$P/.claude" -name '.new-*')"
+ok "no half-written file is left behind" test -z "$(find "$P/.claude" -name '.new*')"
 HOOKFILE=
 
 finish

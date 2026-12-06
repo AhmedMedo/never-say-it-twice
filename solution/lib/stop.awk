@@ -1,42 +1,48 @@
-# stop.awk: files the Noted: and Ended: lines of Claude's last reply. Loaded after scrub.awk:
-#   awk -f scrub.awk -f stop.awk <reply
-# It reads the lesson files, writes their new versions to the paths in ONCE_NEW_RULES and ONCE_NEW_MOMENTS, and
-# prints what the hook should do, one tab-separated line each:
+# stop.awk: files the Noted: and Ended: lines of Claude's last reply, and keeps every lesson in the file its
+# applies field calls for (lib/lessons.awk says which). Loaded after scrub.awk and lessons.awk:
+#   awk -f scrub.awk -f lessons.awk -f stop.awk <reply
+# It reads every lesson file, writes the new version of each file it changes into the folder ONCE_NEW, and prints
+# what the hook should do, one tab-separated line each:
 #   next <n>                     the next free lesson id
-#   write rules|moments          move the new version into place
-#   remove rules|moments         the file's last lesson ended
+#   write <file>                 move ONCE_NEW/<file> into place (once.md, moments.md or once-<area>.md)
+#   remove <file>                the file's last lesson ended or moved away
 #   block <message>              keep Claude going once, with this message
 #   json <object>                the receipt for the user, as hook JSON output
-#   log <fixed words>            a line for the debug log, with ids and counts only
+#   log <fixed words>            a line for the debug log, with ids and file names only
 # Every field is scrubbed before it is used. When the rule loses a value to the scrubber, or the why is left with
 # fewer than three words, or a secret turns up in any other field, the lesson is dropped and Claude is asked to
 # name the variable instead.
-# Environment: ONCE_TODAY, ONCE_NEXT, ONCE_GITNAME, ONCE_RULES, ONCE_MOMENTS, ONCE_NEW_RULES, ONCE_NEW_MOMENTS,
-# ONCE_LASTING (yes when the prompt raised the lasting flag), ONCE_NAMES (the .env variables whose values the prompt
-# held, comma-separated), ONCE_AGAIN (true when Claude is already continuing).
+# Before it files anything, it moves each lesson that sits in the wrong file to the right one, keeping its id:
+# a path lesson that an earlier version kept in moments.md goes to its own path file.
+# Environment: ONCE_MODE (stop, or start: no reply, only the move, and no receipt), ONCE_TODAY, ONCE_NEXT,
+# ONCE_GITNAME, ONCE_RULESDIR (.claude/rules), ONCE_DIR (.claude/once), ONCE_FILES (the once-*.md files in
+# ONCE_RULESDIR, one name per line), ONCE_NEW, ONCE_LASTING (yes when the prompt raised the lasting flag),
+# ONCE_NAMES (the .env variables whose values the prompt held, comma-separated), ONCE_AGAIN (true when Claude is
+# already continuing).
 
 BEGIN {
   TODAY = ENVIRON["ONCE_TODAY"]
-  RULES = ".claude/rules/once.md"
-  MOMENTS = ".claude/once/moments.md"
+  START = ENVIRON["ONCE_MODE"] == "start"
   NN = 0
   NE = 0
   SAW = 0
+  NPF = 0
 }
 
 { stop_line($0) }
 
 END {
-  load("r", ENVIRON["ONCE_RULES"])
-  load("m", ENVIRON["ONCE_MOMENTS"])
+  load_all()
   next_id = ENVIRON["ONCE_NEXT"] + 0
   if (next_id <= MAXID) next_id = MAXID + 1
   if (next_id < 1) next_id = 1
+  relocate()
   for (i = 1; i <= NE; i++) file_ended(i)
   for (i = 1; i <= NN; i++) file_noted(i)
-  save("r", ENVIRON["ONCE_NEW_RULES"], "rules")
-  save("m", ENVIRON["ONCE_NEW_MOMENTS"], "moments")
-  print "next\t" next_id
+  save("once.md")
+  for (i = 1; i <= NPF; i++) save(PF[i])
+  save("moments.md")
+  if (!START) print "next\t" next_id
   report()
 }
 
@@ -54,7 +60,10 @@ function stop_line(line,   t, kind, body, n, seg, k, f, key, fld, v) {
   else return
   body = substr(t, RLENGTH + 1)
   sub(/^[*_` ]+/, "", body)
-  sub(/[*_ ]+$/, "", body)
+  sub(/ +$/, "", body)
+  # Bold marks at the end go, but not the stars of a glob such as api/** or src/*.
+  if (match(body, /[*_]+$/) && substr(body, RSTART - 1, 1) != "/") body = substr(body, 1, RSTART - 1)
+  sub(/ +$/, "", body)
   if (body ~ /`$/ && gsub(/`/, "`", body) % 2 == 1) body = substr(body, 1, length(body) - 1)
   n = split(body, seg, "|")
   split("", fld)
@@ -94,6 +103,19 @@ function tidy(v) {
   return v
 }
 
+# load_all(): reads once.md, every path file and moments.md.
+function load_all(   n, names, i) {
+  load("once.md", ENVIRON["ONCE_RULESDIR"] "/once.md")
+  n = split(ENVIRON["ONCE_FILES"], names, "\n")
+  for (i = 1; i <= n; i++) {
+    if (names[i] !~ /^once-[a-z0-9-]+[.]md$/ || (names[i] in LN)) continue
+    PF[++NPF] = names[i]
+    load(names[i], ENVIRON["ONCE_RULESDIR"] "/" names[i])
+    FM[names[i]] = frontmatter_globs(L, names[i], LN[names[i]])
+  }
+  load("moments.md", ENVIRON["ONCE_DIR"] "/moments.md")
+}
+
 # load(f, path): reads a lesson file into L[f, 1..LN[f]]; notes each lesson's id and its rule, normalised.
 function load(f, path,   line, n, id) {
   n = 0
@@ -101,8 +123,7 @@ function load(f, path,   line, n, id) {
     while ((getline line < path) > 0) {
       n++
       L[f, n] = line
-      if (match(line, /^- \[L[0-9]+\] /)) {
-        id = substr(line, 5, RLENGTH - 6) + 0
+      if ((id = lesson_id(line))) {
         ID[f, n] = id
         if (id > MAXID) MAXID = id
         SEEN[f, norm(rule_of(line))] = id
@@ -110,6 +131,7 @@ function load(f, path,   line, n, id) {
     }
   if (path != "") close(path)
   LN[f] = n
+  NEWF[f] = n == 0
   CHANGED[f] = 0
 }
 
@@ -119,14 +141,68 @@ function rule_of(line,   p) {
   return p ? substr(line, 1, p - 1) : line
 }
 
-function norm(s) {
-  s = tolower(s)
-  gsub(/[^a-z0-9]+/, "", s)
-  return s
+# home(applies): the file a lesson with this applies field belongs in, or "" when a glob in it can't be used.
+# SCOPE_TEXT is then the field written the standard way.
+function home(applies,   s, i) {
+  s = scope(applies)
+  if (s == "everywhere") return "once.md"
+  if (s == "moment") return "moments.md"
+  if (s != "path") return ""
+  for (i = 1; i <= NPF; i++) if (FM[PF[i]] == SCOPE_GLOBS) return PF[i]
+  return new_path_file(SCOPE_GLOBS)
+}
+
+# new_path_file(globs): a name for a new path file, once-<area>.md, with a number added when that name is taken.
+function new_path_file(globs,   base, name, k) {
+  base = "once-" area(globs)
+  name = base ".md"
+  for (k = 2; name in LN; k++) name = base "-" k ".md"
+  PF[++NPF] = name
+  LN[name] = 0
+  NEWF[name] = 1
+  CHANGED[name] = 0
+  FM[name] = globs
+  return name
+}
+
+function shown_name(f) {
+  if (f == "moments.md") return ".claude/once/moments.md"
+  return ".claude/rules/" f
+}
+
+function add_line(f, line, id) {
+  LN[f]++
+  L[f, LN[f]] = line
+  ID[f, LN[f]] = id
+  SEEN[f, norm(rule_of(line))] = id
+  CHANGED[f] = 1
+}
+
+# relocate(): moves every lesson whose applies field calls for another file there, keeping its id and writing its
+# applies field the standard way. A lesson with no applies field, or one with a glob that can't be used, stays.
+function relocate(   i, j, f, n, a, d, files) {
+  files = "once.md"
+  for (i = 1; i <= NPF; i++) files = files "\n" PF[i]
+  files = files "\nmoments.md"
+  n = split(files, FL, "\n")
+  for (i = 1; i <= n; i++) {
+    f = FL[i]
+    for (j = 1; j <= LN[f]; j++) {
+      if (!ID[f, j] || GONE[f, j]) continue
+      a = lesson_field(L[f, j], "applies")
+      if (a == "") continue
+      d = home(a)
+      if (d == "" || d == f) continue
+      add_line(d, set_field(L[f, j], "applies", SCOPE_TEXT), ID[f, j])
+      GONE[f, j] = 1
+      CHANGED[f] = 1
+      MOVED = join(MOVED, "L" ID[f, j] " to " shown_name(d))
+    }
+  }
 }
 
 # file_noted(i): scrubs, checks and files the i-th Noted: line.
-function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, k, w, f, line, from, key) {
+function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, w, f, line, from, key) {
   bad = 0
   names = ""
   rule = scrub(N[i, "text"])
@@ -156,8 +232,14 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
     TELL = TELL " once did not keep \"" rule "\": a lesson needs a why. Write the Noted: line again with why: <the reason>."
     return
   }
-  f = everywhere(applies) ? "r" : "m"
-  if (f == "r") applies = "everywhere"
+  f = home(applies)
+  if (f == "") {
+    NDROP++
+    TELL = TELL " once did not keep \"" rule "\": it can't use the path \"" SCOPE_BAD "\". Write the Noted: line again" \
+      " with applies: path <glob>, a glob from the project root such as api/**."
+    return
+  }
+  applies = SCOPE_TEXT
   key = norm(rule)
   TURN = TURN " " rule " " why
   if ((f, key) in SEEN) {
@@ -167,21 +249,11 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
   from = from_field(who, when)
   line = "- [L" next_id "] " rule " | why: " why " | from: " from " | applies: " applies " | until: " (until == "" ? "not set" : until)
   if (stp != "") line = line " | stop: " stp
-  LN[f]++
-  L[f, LN[f]] = line
-  ID[f, LN[f]] = next_id
-  SEEN[f, key] = next_id
-  CHANGED[f] = 1
+  add_line(f, line, next_id)
   KEPT[f] = join(KEPT[f], "L" next_id)
   KEPTRULE[f] = rule
   NKEPT[f]++
   next_id++
-}
-
-function everywhere(a) {
-  a = tolower(a)
-  sub(/[.]$/, "", a)
-  return a == "" || a == "everywhere" || a == "all" || a == "global" || a == "project" || a == "the whole project" || a == "whole project" || a == "project-wide"
 }
 
 # from_field(who, when): who said it and when, with the day it was noted when that differs. Without a who, the
@@ -199,7 +271,8 @@ function from_field(who, when,   g) {
   return who ", " when " (noted " TODAY ")"
 }
 
-# file_ended(i): Ended: L<id> deletes that lesson. Ended: with quoted words is for later steps.
+# file_ended(i): Ended: L<id> deletes that lesson, in whichever file it is. Ended: with quoted words is for later
+# steps.
 function file_ended(i,   t, id, f, n, hit) {
   t = E[i]
   gsub(/[ *`]/, "", t)
@@ -210,30 +283,46 @@ function file_ended(i,   t, id, f, n, hit) {
   hit = 0
   for (f in LN) for (n = 1; n <= LN[f]; n++) if (ID[f, n] == id && !GONE[f, n]) { GONE[f, n] = 1; CHANGED[f] = 1; hit = 1 }
   if (hit) ENDED = join(ENDED, "L" id)
-  else TELL = TELL " once has no lesson L" id " to end; check the id in .claude/rules/once.md."
+  else TELL = TELL " once has no lesson L" id " to end; check the id in .claude/rules/ and .claude/once/moments.md."
 }
 
-# save(f, path, name): writes the new version of a changed file, scrubbed line by line.
-function save(f, path, name,   n, lessons, line) {
-  if (!CHANGED[f] || path == "") return
+# save(f): writes the new version of a changed file into ONCE_NEW, scrubbed line by line. A new file gets its
+# heading first; a path file gets its paths: frontmatter.
+function save(f,   path, n, lessons) {
+  if (!CHANGED[f] || ENVIRON["ONCE_NEW"] == "") return
   lessons = 0
   for (n = 1; n <= LN[f]; n++) if (!GONE[f, n] && ID[f, n]) lessons++
-  if (lessons == 0) { print "remove\t" name; return }
-  if (LN[f] == NKEPT[f]) header(f, path)
+  if (lessons == 0) {
+    if (!NEWF[f]) print "remove\t" f
+    return
+  }
+  path = ENVIRON["ONCE_NEW"] "/" f
+  if (NEWF[f]) header(f, path)
   for (n = 1; n <= LN[f]; n++) if (!GONE[f, n]) print scrub(L[f, n]) > path
   close(path)
-  print "write\t" name
+  print "write\t" f
 }
 
-function header(f, path) {
-  if (f == "r") {
+function header(f, path,   n, g, i) {
+  if (f == "once.md") {
     print "# Lessons for this project" > path
     print "" > path
     print "Kept by the once plugin, one per line: the rule, why, who said it and when, where it applies, and when it ends." > path
-  } else {
+  } else if (f == "moments.md") {
     print "# Lessons for one command, folder or kind of task" > path
     print "" > path
     print "Kept by the once plugin. Each one is shown only where it applies, never at session start." > path
+  } else {
+    print "---" > path
+    print "paths:" > path
+    n = split(FM[f], g, ", ")
+    for (i = 1; i <= n; i++) print "  - \"" g[i] "\"" > path
+    print "---" > path
+    print "" > path
+    print "# Lessons for " FM[f] > path
+    print "" > path
+    print "Kept by the once plugin, one per line. Claude Code loads this file only when Claude works on a file that matches " \
+      "the paths above. These lessons hold there and nowhere else." > path
   }
   print "" > path
 }
@@ -246,9 +335,7 @@ function unnamed(list,   n, a, i, out) {
   return out
 }
 
-function part(a, b) { return a == "" ? b : a "; " b }
-
-function join(a, b) { return a == "" ? b : (b == "" ? a : a ", " b) }
+function part(a, b) { return b == "" ? a : (a == "" ? b : a "; " b) }
 
 function words(s,   a, n, i, c) {
   n = split(s, a, / +/)
@@ -257,14 +344,29 @@ function words(s,   a, n, i, c) {
   return c
 }
 
+# kept(f): the receipt's part for one file.
+function kept(f) {
+  if (KEPT[f] == "") return ""
+  if (f == "once.md") return "kept " KEPT[f] " in " shown_name(f) (NKEPT[f] == 1 ? ": " KEPTRULE[f] : "")
+  if (f == "moments.md") return "kept " KEPT[f] " in " shown_name(f) " (shown only where it applies)"
+  return "kept " KEPT[f] " in " shown_name(f) " (loaded only for " FM[f] ")"
+}
+
 # report(): the receipt for the user, and the message that keeps Claude going when something needs its answer.
-function report(   r, msg, block, missing) {
-  r = ""
-  if (KEPT["r"] != "") r = part(r, "kept " KEPT["r"] " in " RULES (NKEPT["r"] == 1 ? ": " KEPTRULE["r"] : ""))
-  if (KEPT["m"] != "") r = part(r, "kept " KEPT["m"] " in " MOMENTS " (shown only where it applies)")
+function report(   r, msg, block, missing, i, all) {
+  if (START) {
+    if (MOVED != "") print "log\tSessionStart: moved " MOVED
+    return
+  }
+  r = kept("once.md")
+  all = KEPT["once.md"]
+  for (i = 1; i <= NPF; i++) { r = part(r, kept(PF[i])); all = join(all, KEPT[PF[i]]) }
+  r = part(r, kept("moments.md"))
+  all = join(all, KEPT["moments.md"])
+  if (MOVED != "") r = part(r, "moved " MOVED)
   if (SAME != "") r = part(r, "already kept as " SAME)
   if (ENDED != "") r = part(r, "ended " ENDED)
-  if (NDROP) r = part(r, "left out " NDROP " lesson" (NDROP > 1 ? "s" : "") " (a secret value, or no why)")
+  if (NDROP) r = part(r, "left out " NDROP " lesson" (NDROP > 1 ? "s" : "") " (a secret value, no why, or a path it can't use)")
   msg = TELL
   missing = unnamed(ENVIRON["ONCE_NAMES"])
   if (missing != "")
@@ -276,22 +378,7 @@ function report(   r, msg, block, missing) {
   block = (msg != "" && ENVIRON["ONCE_AGAIN"] != "true")
   if (block) print "block\t" scrub(msg (r != "" ? " (So far once " r ".)" : ""))
   else if (r != "") print "json\t{\"systemMessage\":" json_str(scrub("once " r)) "}"
-  printf "log\tStop: kept %s; ended %s; left out %d; already kept %s; lasting flag %s; kept going %s\n",
-    (join(KEPT["r"], KEPT["m"]) == "" ? "none" : join(KEPT["r"], KEPT["m"])), (ENDED == "" ? "none" : ENDED), NDROP,
+  printf "log\tStop: kept %s; moved %s; ended %s; left out %d; already kept %s; lasting flag %s; kept going %s\n",
+    (all == "" ? "none" : all), (MOVED == "" ? "none" : MOVED), (ENDED == "" ? "none" : ENDED), NDROP,
     (SAME == "" ? "none" : SAME), (ENVIRON["ONCE_LASTING"] == "yes" ? "yes" : "no"), (block ? "yes" : "no")
-}
-
-function json_str(s,   out, i, n, c) {
-  out = ""
-  n = length(s)
-  for (i = 1; i <= n; i++) {
-    c = substr(s, i, 1)
-    if (c == "\\") out = out "\\\\"
-    else if (c == "\"") out = out "\\\""
-    else if (c == "\n") out = out "\\n"
-    else if (c == "\t") out = out "\\t"
-    else if (c < " ") out = out " "
-    else out = out c
-  }
-  return "\"" out "\""
 }
