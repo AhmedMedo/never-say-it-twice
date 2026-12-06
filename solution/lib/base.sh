@@ -68,5 +68,5 @@ once_cksum() {
   if [ "${ONCE_CKSUM:-no}" = yes ]; then cksum | $ONCE_AWK '{ print $1; exit }'; return; fi
   $ONCE_AWK 'BEGIN { for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i; h = 0 }
     { s = $0 "\n"; n = length(s); for (i = 1; i <= n; i++) h = (h * 31 + ord[substr(s, i, 1)]) % 4294967291 }
-    END { printf "%d\n", h }'
+    END { printf "%.0f\n", h }'
 }

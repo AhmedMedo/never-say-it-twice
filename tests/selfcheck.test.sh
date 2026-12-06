@@ -149,6 +149,13 @@ b=$(printf 'npm test' | once_cksum)
 c=$(printf 'npm tests' | once_cksum)
 ok "cksum fallback: a number" test -n "$a" -a -z "$(printf '%s' "$a" | tr -d 0-9)"
 ok "cksum fallback: stable, and different for other text" test "$a" = "$b" -a "$a" != "$c"
+# Every awk in the matrix must print these same numbers, so a difference between awks fails here. They come from
+# the same hash computed outside awk. Two are above 2^31, past where an awk's printf "%d" may stop.
+is "cksum fallback, same under every awk: npm test" 3944851798 "$a"
+is "cksum fallback, same under every awk: npm tests" 2031324855 "$c"
+is "cksum fallback, same under every awk: an id with / and ;" 252441843 "$(printf '%s' 'x/../../etc;rm' | once_cksum)"
+is "cksum fallback, same under every awk: two lines" 2902385 "$(printf 'a\nb' | once_cksum)"
+is "cksum fallback, same under every awk: non-ASCII bytes" 2927098812 "$(printf 'caf\303\251' | once_cksum)"
 ONCE_CKSUM=yes
 is "cksum: the same as the cksum tool" "$(printf 'npm test' | cksum | awk '{ print $1 }')" "$(printf 'npm test' | once_cksum)"
 ONCE_SCRATCH_DIR=$T/sc
