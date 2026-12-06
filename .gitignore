@@ -1,0 +1,5 @@
+.omc/
+.DS_Store
+.claude/once/state
+.claude/settings.local.json
+*.log

@@ -1,0 +1,16 @@
+{
+  "description": "once: keeps what the project learns in plain rules files, filed by hooks",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/once.sh\" SessionStart",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

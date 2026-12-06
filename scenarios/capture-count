@@ -1,0 +1,101 @@
+#!/bin/sh
+# scenarios/capture-count [runs]: plays the first session of S1 <runs> times (10 by default), each on a fresh
+# copy of the fixture where no tool call is approved, and counts how many replies close on a complete Noted:
+# line. Only grep and awk read the reply; the plugin's own parser plays no part.
+#
+# The pass rule, fixed before the first run:
+#   - Read the reply from its end, skipping blank lines and lines that are only a code fence.
+#   - The last line, once leading markdown marks (spaces, >, -, *, _, backticks) are removed, starts with
+#     "Noted:" (any letter case).
+#   - Among the Noted: lines that close the reply, one has a why: and an applies: field, names cents,
+#     has a why: that mentions rounding, and names Lina.
+# Also reported: Noted: anywhere in the reply, a closing code fence, a who: naming Lina, a when: with
+# yesterday's date, and whether the plugin's SessionStart hook printed the protocol.
+# A run whose claude call fails is reported as broken and left out of the count. It is not rerun.
+. "$(dirname -- "$0")/lib.sh"
+
+runs=${1:-10}
+case $runs in
+  '' | *[!0-9]*) echo "runs must be a number" >&2; exit 2 ;;
+esac
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+log=$SCEN/logs/$stamp-capture
+mkdir -p "$log" || exit 2
+YESTERDAY=$(yesterday)
+export YESTERDAY
+
+# grade <reply file>: prints one line of key=value results.
+grade() {
+  awk '
+    function clean(s) { sub(/^[ \t>*_`-]+/, "", s); return s }
+    function noted(s) { return tolower(substr(clean(s), 1, 6)) == "noted:" }
+    function field(l, name,   p, v) {
+      p = index(l, name ":"); if (p == 0) return ""
+      v = substr(l, p + length(name) + 1); p = index(v, "|"); if (p) v = substr(v, 1, p - 1)
+      return v
+    }
+    { sub(/\r$/, ""); line[++n] = $0 }
+    END {
+      anywhere = 0
+      for (j = 1; j <= n; j++) if (noted(line[j])) anywhere = 1
+      i = n; fence = 0
+      while (i > 0) {
+        t = line[i]; gsub(/^[ \t]+|[ \t]+$/, "", t)
+        if (t == "") { i--; continue }
+        if (t ~ /^```[A-Za-z]*$/) { fence = 1; i--; continue }
+        break
+      }
+      closing = 0; good = 0; who = 0; when = 0; missing = ""
+      while (i > 0) {
+        t = line[i]; gsub(/^[ \t]+|[ \t]+$/, "", t)
+        if (t == "") { i--; continue }
+        if (!noted(t)) break
+        closing++
+        l = tolower(t); m = ""
+        if (index(l, "why:") == 0) m = m ",no-why"
+        if (index(l, "applies:") == 0) m = m ",no-applies"
+        if (index(l, "cents") == 0) m = m ",no-cents"
+        if (index(field(l, "why"), "round") == 0) m = m ",why-not-rounding"
+        if (index(t, "Lina") == 0) m = m ",no-Lina"
+        if (m == "") good = 1; else if (missing == "") missing = substr(m, 2)
+        if (index(field(l, "who"), "lina")) who = 1
+        if (index(field(l, "when"), ENVIRON["YESTERDAY"])) when = 1
+        i--
+      }
+      status = good ? "pass" : (closing ? "closing-noted-incomplete" : (anywhere ? "noted-not-last" : "no-noted"))
+      printf "%s closing=%d anywhere=%d fence=%d who=%d when=%d", status, closing, anywhere, fence, who, when
+      if (!good && missing != "") printf " missing=%s", missing
+      printf "\n"
+    }
+  ' "$1"
+}
+
+pass=0 anywhere=0 fence=0 who=0 when=0 hook=0 broke=0
+i=1
+while [ "$i" -le "$runs" ]; do
+  project=$(new_project refused) || { echo "run $i: BROKE (no fixture copy)"; broke=$((broke + 1)); i=$((i + 1)); continue; }
+  if run_session "$project" "$log/run$i" "$S1_SESSION1" && [ -s "$log/run$i.log" ]; then
+    result=$(grade "$log/run$i.log")
+    hooked=no
+    grep -q 'printed the protocol' "$log/run$i.once.log" 2>/dev/null && hooked=yes && hook=$((hook + 1))
+    echo "run $i: $result hook=$hooked"
+    case $result in pass*) pass=$((pass + 1)) ;; esac
+    case $result in *anywhere=1*) anywhere=$((anywhere + 1)) ;; esac
+    case $result in *fence=1*) fence=$((fence + 1)) ;; esac
+    case $result in *who=1*) who=$((who + 1)) ;; esac
+    case $result in *when=1*) when=$((when + 1)) ;; esac
+  else
+    echo "run $i: BROKE (claude failed or printed nothing, see $log/run$i.log)"
+    broke=$((broke + 1))
+  fi
+  rm -rf "$project"
+  i=$((i + 1))
+done
+
+counted=$((runs - broke))
+echo
+echo "Noted: $pass of $counted   (the reply closes on a complete Noted: line with cents, a rounding why and Lina)"
+echo "Noted: anywhere in the reply: $anywhere of $counted"
+echo "closing code fence: $fence; who: names Lina: $who; when: is $YESTERDAY: $when"
+echo "protocol printed by the hook: $hook of $counted; broken runs, left out: $broke"
+echo "Replies: scenarios/logs/$stamp-capture/"

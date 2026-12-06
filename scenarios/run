@@ -1,0 +1,42 @@
+#!/bin/sh
+# scenarios/run <scenario> [tries]: plays one scenario on fresh copies of the fixture, three tries by default,
+# and reports each try as PASS or FAIL. Each session is a real claude -p call that uses your account's usage.
+# Example: scenarios/run s1
+# Logs: scenarios/logs/<time>-<scenario>-try<n>/, all *.log files, so git ignores them.
+SCEN=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+name=${1:-}
+tries=${2:-3}
+
+case $name in
+  s[0-9]*) ;;
+  *) echo "usage: scenarios/run <scenario, such as s1> [tries]" >&2; exit 2 ;;
+esac
+case $tries in
+  '' | *[!0-9]*) echo "tries must be a number" >&2; exit 2 ;;
+esac
+script=
+for f in "$SCEN/$name"-*.sh; do
+  [ -f "$f" ] && script=$f && break
+done
+[ -n "$script" ] || { echo "no scenario script $name-*.sh in $SCEN" >&2; exit 2; }
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+passed=0 failed=0 broke=0
+i=1
+while [ "$i" -le "$tries" ]; do
+  log=$SCEN/logs/$stamp-$name-try$i
+  mkdir -p "$log" || exit 2
+  echo "$name try $i"
+  sh "$script" "$log" >"$log/checks.log" 2>&1
+  rc=$?
+  cat "$log/checks.log"
+  case $rc in
+    0) echo "PASS"; passed=$((passed + 1)) ;;
+    1) echo "FAIL"; failed=$((failed + 1)) ;;
+    *) echo "BROKE: the harness failed, so this try is not a result"; broke=$((broke + 1)) ;;
+  esac
+  echo
+  i=$((i + 1))
+done
+echo "$name: $passed of $tries passed, $failed failed, $broke broke. Logs: scenarios/logs/$stamp-$name-try*/"
+[ "$passed" -eq "$tries" ]

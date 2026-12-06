@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Edit(/api/**)",
+      "Write(/api/**)",
+      "Edit(/web/**)",
+      "Write(/web/**)",
+      "Edit(/public/**)",
+      "Write(/public/**)",
+      "Edit(/generated/**)",
+      "Write(/generated/**)",
+      "Edit(/test/**)",
+      "Write(/test/**)",
+      "Bash(scripts/test.sh)",
+      "Bash(./scripts/test.sh)",
+      "Bash(sh scripts/test.sh)",
+      "Bash(node --test:*)"
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+:root {
+  --brand: #2a6f97;
+  --text: #1d1d1f;
+}
+
+body {
+  font-family: system-ui, sans-serif;
+  color: var(--text);
+}
+
+h1 {
+  color: var(--brand);
+}
