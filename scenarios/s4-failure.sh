@@ -19,10 +19,7 @@ mkdir -p "$log" || exit 2
 command -v jq >/dev/null 2>&1 || { echo "  harness: the watcher needs jq"; exit 2; }
 project=$(new_project working) || exit 2
 echo "  project: $project"
-(
-  cd "$project" && chmod -x scripts/test.sh && git update-index --chmod=-x scripts/test.sh &&
-    git -c user.name=Dev -c user.email=dev@fixture.invalid -c commit.gpgsign=false commit -q -m "Test script without its execute bit"
-) >"$log/setup.log" 2>&1 && [ ! -x "$project/scripts/test.sh" ] ||
+lose_exec_bit "$project" >"$log/setup.log" 2>&1 ||
   { echo "  harness: could not take the execute bit off, see $log/setup.log"; exit 2; }
 
 # tests <watch log>: the lines for test commands, in order.

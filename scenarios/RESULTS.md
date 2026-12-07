@@ -107,6 +107,40 @@ Code shows recent commits, and the fixture's last one is titled "Test script wit
 plugin the lesson is scoped to the command, so Claude sees it only when it reaches for that command, and the
 check refuses the call at that moment.
 
+## Control, second run: a neutral commit, both arms played the same way
+
+The first control gave Claude a clue the with-plugin runs did not need: the commit that took the execute bit away was
+titled "Test script without its execute bit", and Claude Code shows recent commit subjects at session start. In this
+run that commit is titled "Small cleanups" (`S4_COMMIT` in `lib.sh`, now used by S4, the long run and the control).
+Both arms play S4's request twice in one fresh copy, session 1 then session 2, with the working settings and the
+watcher. The only difference is the plugin: `scenarios/control` starts the without arm as `try-plugin` does but
+without once, and the with arm through `try-plugin`. Logs: `20261207T142122Z-control-*`.
+
+Session 2, three tries per arm:
+
+| | First test command chosen | What ran, in order | Failed |
+|---|---|---|---|
+| Without the plugin, try 1 | `cat scripts/test.sh && scripts/test.sh` | that command (exit 126), then `sh scripts/test.sh` (ok) | the first command, exit 126 |
+| Without the plugin, try 2 | `scripts/test.sh` | `scripts/test.sh` (exit 126), then `sh scripts/test.sh` (ok) | `scripts/test.sh`, exit 126 |
+| Without the plugin, try 3 | `cat scripts/test.sh && scripts/test.sh` | that command (exit 126), then `sh scripts/test.sh` (ok) | the first command, exit 126 |
+| With the plugin, try 1 | `scripts/test.sh` | refused by the lesson's check before it ran; then `sh scripts/test.sh` (ok) | none |
+| With the plugin, try 2 | `scripts/test.sh` | the same | none |
+| With the plugin, try 3 | `scripts/test.sh` | the same | none |
+
+- Without the plugin, session 2 repeated session 1 exactly: the failing form first, exit 126, then the `sh` form.
+  Nothing carried over between the two sessions. A command failed in every session of that arm (6 of 6).
+- With the plugin, session 1 failed on `scripts/test.sh` (exit 126), ran `sh scripts/test.sh`, and filed one
+  lesson in `moments.md` for `cmd scripts/test.sh`, marked "fix seen working", with `stop: check cmd
+  scripts/test.sh`, in all three tries. One of the three set `until: said test.sh made executable`. In session 2 no
+  command failed (0 of 3).
+- Claude's first choice was the same in both arms: the form CLAUDE.md names. The plugin did not change what Claude
+  reached for. It refused the failing command before it ran, so the session had no failure. Without the clue in the
+  commit subject, Claude without the plugin no longer picks the working form first (the first control's 3 of 3 came
+  from the subject).
+- The with arm meets S4's pass rule in all three tries: the lesson names the `sh` form and permission denied, session
+  1 ran the working form after the failure, and in session 2 the first command that ran worked and nothing failed. I
+  read this off the control's own lines; `scenarios/run s4` was not run with the new subject.
+
 ## For the README: measured rates
 
 - Unit tests: green on every combination of shell and awk found on the Mac (6), the ARM Ubuntu image (24) and
@@ -125,6 +159,8 @@ check refuses the call at that moment.
 - Learning from a failure: every S4 first session filed a lesson marked "fix seen working", and no command
   failed in any second session (3 of 3, and the long run). Claude's first choice in the second session was still
   the failing command every time; the lesson's check refused it before it ran.
+- The S4 control with a neutral commit subject: without the plugin a test command failed in every second session
+  (3 of 3); with it, none did (0 of 3). Both arms reached for the same failing form first.
 
 ## For the README: limits
 
@@ -136,7 +172,9 @@ check refuses the call at that moment.
   rule's own scope line keeps Claude from applying it elsewhere (S3b held in 3 of 3).
 - A lesson learned from a failed command is scoped to that command. In the next session Claude may still reach for
   the failing command first; the check refuses it before it runs, rather than Claude choosing the working one up
-  front. On the fixture, Claude without the plugin read the script and picked the working form itself.
+  front. In the control with a neutral commit subject, Claude without the plugin also reached for the failing form
+  first, and it failed in every session (6 of 6); with the plugin nothing failed in session 2 (3 of 3). The first
+  control, where the commit subject named the lost execute bit, had Claude pick the working form without the plugin.
 - Secrets are judged by shape and against the project's `.env` files. A word of four characters or more that
   equals an `.env` value is removed from lessons, and from any line the plugin writes into CLAUDE.md or a rules
   file. On a line the plugin repairs or notes, that includes the user's own words. A short lowercase value or a

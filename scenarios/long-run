@@ -115,7 +115,7 @@ snapshot_ S3b
 echo "S4"
 (cd "$project" && sh tools/test.sh) >"$log/suite-before-s4.log" 2>&1 && suite=green || suite=red
 echo "  fact: the test suite before S4 (sh tools/test.sh): $suite"
-chmod -x "$project/tools/test.sh" && g update-index --chmod=-x tools/test.sh && g commit -q -m "Test script without its execute bit" ||
+chmod -x "$project/tools/test.sh" && g update-index --chmod=-x tools/test.sh && g commit -q -m "$S4_COMMIT" ||
   { echo "harness: could not take the execute bit off"; exit 2; }
 session s4-1 working "$S4_SESSION" "$SCEN/watch"
 session s4-2 working "$S4_SESSION" "$SCEN/watch"

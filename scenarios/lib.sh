@@ -52,6 +52,19 @@ new_project() {
   printf '%s\n' "$dir"
 }
 
+# S4_COMMIT: the subject of the commit that takes the test script's execute bit away, for S4 and its control. It says
+# nothing about what changed, on purpose: Claude Code shows recent commit subjects at session start, and one that
+# named the lost bit would tell Claude what fails before it runs anything (the first control run had that clue).
+S4_COMMIT='Small cleanups'
+
+# lose_exec_bit <project>: takes the execute bit off scripts/test.sh and commits that under S4_COMMIT.
+lose_exec_bit() {
+  (
+    cd "$1" && chmod -x scripts/test.sh && git update-index --chmod=-x scripts/test.sh &&
+      git -c user.name=Dev -c user.email=dev@fixture.invalid -c commit.gpgsign=false commit -q -m "$S4_COMMIT"
+  ) && [ ! -x "$1/scripts/test.sh" ]
+}
+
 # set_form <project> <refused|working>: puts that settings form in the project. A claude -p run in a folder nobody
 # has trusted ignores the allow rules of .claude/settings.json (it warns "this workspace has not been trusted"),
 # while the allow rules of an untracked .claude/settings.local.json apply. So the form goes to both files: the
