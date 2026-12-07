@@ -18,12 +18,21 @@ ONCE_DIR=$ONCE_PROJECT/.claude/once
 ONCE_RULES=$ONCE_PROJECT/.claude/rules/once.md
 ONCE_MOMENTS=$ONCE_DIR/moments.md
 
-# The project's .env files, one per line, for the scrubber.
+# The project's .env files, one per line, for the scrubber: every file named .env* anywhere in the project (api/.env
+# as well as .env.local at the root), and links to such files, but never inside .git, node_modules, vendor or
+# .worklog.
 ONCE_ENVFILES=
-for _f in "$ONCE_PROJECT"/.env*; do
-  [ -f "$_f" ] && ONCE_ENVFILES="$ONCE_ENVFILES$_f
-"
-done
+_list=$(CDPATH='' cd -- "$ONCE_PROJECT" 2>/dev/null && find . \( -name .git -o -name node_modules -o -name vendor -o \
+  -name .worklog \) -prune -o -name '.env*' \( -type f -o -type l \) -print 2>/dev/null)
+_ifs=$IFS
+set -f
+IFS='
+'
+for _f in $_list; do ONCE_ENVFILES="$ONCE_ENVFILES$ONCE_PROJECT/${_f#./}
+"; done
+IFS=$_ifs
+set +f
+_list=
 export ONCE_ENVFILES
 
 # once_state_get <key>, once_state_set <key> <value>: plain "key: value" lines in .claude/once/state. The caller

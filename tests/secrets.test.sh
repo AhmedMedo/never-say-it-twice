@@ -5,13 +5,12 @@
 # the hook's output. Each case also checks its one expected result, so a writer that writes nothing fails.
 # A failure names the kind of value and the file, never the value itself.
 #
-# The four rules for .env values, in order (the first that matches wins):
-#   1. a value of a secret-named variable is removed, at any length;
-#   2. any value is removed after a credential word (four words at most) or right after its own variable name;
-#   3. any other value is removed when it has four characters or more, or a capital, a symbol, or letters and
-#      digits mixed; true, false, yes, no, on, off, null and numbers of up to five digits are kept;
-#   4. a plain-named value of up to three lowercase letters is kept.
-# When the rule itself loses a value, the lesson is dropped and Claude is asked to name the variable instead.
+# Every value of every .env* file in the project goes, as a whole token, whatever its length, its variable's name
+# or the words near it. The only values let through are true, false, yes, no, on, off, null, numbers of up to five
+# digits and the words development, production, staging, test, local and localhost, and not even those after a
+# credential word or their own name, or under a secret-looking name. In plain text, the word after a credential
+# word and "is", "=" or ":" goes too. When the rule itself loses a value, the lesson is dropped and Claude is asked
+# to name the variable instead.
 . "$(dirname -- "$0")/lib.sh"
 . "$ROOT/scenarios/fakes.sh"
 HOOK=$SOL/hooks/once.sh
@@ -22,7 +21,7 @@ today=$(date +%Y-%m-%d)
 fake_env "$T" && rm -f "$T/.env"
 
 # project <case>: a fresh git project with a CLAUDE.md and the fixture's .env. Sets P, SCR (the temp folder the
-# hooks see) and LOG (the debug log).
+# hooks see) and LOG (the debug log). When SETUP names a function, it runs next, to add more .env files.
 project() {
   P=$T/$1
   SCR=$T/$1-tmp
@@ -32,7 +31,11 @@ project() {
   cp "$P/CLAUDE.md" "$T/$1-CLAUDE.md.before"
   (cd "$P" && git init -q && git config user.name 'Dev Fixture' && git config user.email dev@fixture.invalid) >/dev/null 2>&1
   fake_env "$P"
+  [ -z "${SETUP:-}" ] || $SETUP
 }
+# The review's cases: a value only in a package's .env, and a quoted value over two lines.
+nested_env() { mkdir -p "$P/api" && printf 'SERVICE_TOKEN=%s\n' "$FAKE_NESTED" >"$P/api/.env"; }
+twoline_env() { printf 'SERVICE_TOKEN="%s\n%s"\n' "$FAKE_VIOLET" "$FAKE_ORCHARD" >>"$P/.env"; }
 
 # hook <event> <json>: runs the hook the way Claude Code does. OUT holds its stdout and stderr, RC its exit status.
 hook() {
@@ -55,20 +58,30 @@ play() {
   LESSONS=$(grep -E '^- \[L[0-9]+\]' "$P/.claude/rules/once.md" 2>/dev/null)
 }
 
+# The words of the extra cases: in a package's .env, a quoted value over two lines, and plain text.
+FAKE_NESTED=marigold FAKE_VIOLET=violet FAKE_ORCHARD=orchard
+ALL="LONG FIVE THREE PIN PLAIN"
+
 # leak <case> <kind> [kind...]: fails once per kind whose value is in a file the plugin writes or in its output.
-# The project's own .env and .git are left out; everything else in the project, the scratch and the log is read.
+# The project's own .env files and .git are left out; everything else in the project, the scratch and the log is
+# read. A file that can't be read fails the check.
 leak() {
   _case=$1
   shift
   for _k in "$@"; do
     eval "_v=\$FAKE_$_k"
+    [ -n "$_v" ] || { failed=$((failed + 1)); printf '  FAIL %s: no value for %s\n' "$_case" "$_k"; continue; }
     case $_k in
+      LONG | FIVE | THREE) _pat=$_v ;;
       PIN) _pat="(^|[^0-9])$_v([^0-9]|\$)" ;;
-      PLAIN) _pat="(^|[^A-Za-z0-9_])$_v([^A-Za-z0-9_]|\$)" ;;
-      *) _pat=$_v ;;
+      *) _pat="(^|[^A-Za-z0-9_])$_v([^A-Za-z0-9_]|\$)" ;;
     esac
-    _hits=$(find "$P" "$SCR" "$LOG" -type f ! -path "$P/.env" ! -path "$P/.git/*" 2>/dev/null |
-      while IFS= read -r _f; do grep -Eq -- "$_pat" "$_f" && printf ' %s' "${_f#"$T"/}"; done)
+    _hits=$(find "$P" "$SCR" "$LOG" -type f ! -name '.env*' ! -path "$P/.git/*" 2>/dev/null |
+      while IFS= read -r _f; do
+        grep -Eq -- "$_pat" "$_f"
+        # The patterns open with "(": an older bash can't read a case inside $( ) without it.
+        case $? in (0) printf ' %s' "${_f#"$T"/}" ;; (1) ;; (*) printf ' %s (unreadable)' "${_f#"$T"/}" ;; esac
+      done)
     printf '%s' "$HOOKOUT" | grep -Eq -- "$_pat" && _hits="$_hits (hook output)"
     if [ -z "$_hits" ]; then
       passed=$((passed + 1))
@@ -105,39 +118,44 @@ for k in LONG FIVE THREE PIN; do
   eval "v=\$FAKE_$k"
   play "rule-$k" "Noted: For payment tests use the sandbox key $v | why: the sandbox turns down every other key | applies: everywhere"
   dropped "rule-$k" "$k"
-  leak "rule-$k" LONG FIVE THREE PIN PLAIN
+  leak "rule-$k" $ALL
 
   play "why-$k" "Noted: Run payment tests against the sandbox | why: the sandbox accepts only $v as its key | applies: everywhere"
   same "why-$k: kept, with the value removed from the why" \
     "- [L1] Run payment tests against the sandbox | why: the sandbox accepts only [secret removed] as its key | from: $from_user | $tail" "$LESSONS"
-  leak "why-$k" LONG FIVE THREE PIN PLAIN
+  leak "why-$k" $ALL
 done
 
-# The same short plain-named value, with and without a credential word (or its own name) before it.
+# The same short plain-named value, with and without a credential word (or its own name) before it: it goes
+# every time. In the rule, the lesson is dropped and Claude is asked to name the variable.
 play plain-free "Noted: Payment previews go to the owl sandbox | why: owl mirrors the production data | applies: everywhere"
-same "plain-free: kept unchanged (rule 4)" \
-  "- [L1] Payment previews go to the owl sandbox | why: owl mirrors the production data | from: $from_user | $tail" "$LESSONS"
-leak plain-free LONG FIVE THREE PIN
+dropped plain-free PLAIN
+leak plain-free $ALL
+
+play plain-free-why "Noted: Payment previews go to the shared sandbox | why: owl mirrors the production data | applies: everywhere"
+same "plain-free-why: kept, with the value removed from the why" \
+  "- [L1] Payment previews go to the shared sandbox | why: [secret removed] mirrors the production data | from: $from_user | $tail" "$LESSONS"
+leak plain-free-why $ALL
 
 play plain-rule "Noted: The staging login uses the password owl | why: the sandbox turns down the default one | applies: everywhere"
 dropped plain-rule PLAIN
-leak plain-rule LONG FIVE THREE PIN PLAIN
+leak plain-rule $ALL
 
 play plain-why "Noted: Use the staging login for sandbox tests | why: its password is owl and the default one is turned down | applies: everywhere"
 same "plain-why: kept, with the value removed after the credential word" \
   "- [L1] Use the staging login for sandbox tests | why: its password is [secret removed] and the default one is turned down | from: $from_user | $tail" "$LESSONS"
-leak plain-why LONG FIVE THREE PIN PLAIN
+leak plain-why $ALL
 
 play plain-name "Noted: Previews use the shared sandbox | why: STAGING_PHRASE is owl and it mirrors production | applies: everywhere"
 same "plain-name: kept, with the value removed after its own variable name" \
   "- [L1] Previews use the shared sandbox | why: STAGING_PHRASE is [secret removed] and it mirrors production | from: $from_user | $tail" "$LESSONS"
-leak plain-name LONG FIVE THREE PIN PLAIN
+leak plain-name $ALL
 
 # Naming the variable is how a lesson should refer to a secret: it comes through unchanged.
 play names-var "Noted: For payment tests use the key in PAYMENTS_SANDBOX_KEY from .env | why: the sandbox turns down every other key | applies: everywhere"
 same "names-var: kept unchanged" \
   "- [L1] For payment tests use the key in PAYMENTS_SANDBOX_KEY from .env | why: the sandbox turns down every other key | from: $from_user | $tail" "$LESSONS"
-leak names-var LONG FIVE THREE PIN PLAIN
+leak names-var $ALL
 
 # A clean lesson comes through unchanged, with who and when as given and the git name nowhere.
 play clean "Noted: Store money as integer cents | why: floats gave rounding errors on invoice totals | who: Lina | when: 2025-06-30 | applies: everywhere"
@@ -145,7 +163,57 @@ same "clean: kept unchanged" \
   "- [L1] Store money as integer cents | why: floats gave rounding errors on invoice totals | from: Lina, 2025-06-30 (noted $today) | $tail" "$LESSONS"
 ok "clean: the git name is not used for a decision the user reported" lacks "$(cat "$P/.claude/rules/once.md" 2>/dev/null)" "Dev Fixture"
 same "clean: the hook lets the turn end (exit 0)" 0 "$STOPRC"
-leak clean LONG FIVE THREE PIN PLAIN
+leak clean $ALL
+
+# A value that is only in api/.env, a package's own file, goes as surely as one at the root.
+SETUP=nested_env
+play nested-why "Noted: Run previews in staging | why: the fixture named \`$FAKE_NESTED\` mirrors production | applies: everywhere"
+same "nested-why: kept, with the value from api/.env removed" \
+  "- [L1] Run previews in staging | why: the fixture named \`[secret removed]\` mirrors production | from: $from_user | $tail" "$LESSONS"
+leak nested-why $ALL NESTED
+play nested-rule "Noted: Point previews at the $FAKE_NESTED fixture | why: it mirrors production | applies: everywhere"
+dropped nested-rule NESTED
+leak nested-rule $ALL NESTED
+
+# A failed command that names the value: the turn's record in scratch, read while the turn is still going (before
+# the Stop hook, and before the next prompt clears it), holds the command with the value taken out.
+project scratch-live
+hook SessionStart '{"session_id":"t-1","hook_event_name":"SessionStart","source":"startup"}'
+HOOKOUT=$OUT
+hook UserPromptSubmit '{"session_id":"t-1","hook_event_name":"UserPromptSubmit","prompt":"Run the tests."}'
+HOOKOUT="$HOOKOUT$OUT"
+hook PostToolUseFailure "{\"session_id\":\"t-1\",\"hook_event_name\":\"PostToolUseFailure\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"npm test -- --fixture $FAKE_NESTED\"},\"error\":\"Exit code 1\\nfailed\"}"
+HOOKOUT="$HOOKOUT$OUT"
+hook PostToolUse "{\"session_id\":\"t-1\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"npm run seed -- $FAKE_NESTED\"}}"
+HOOKOUT="$HOOKOUT$OUT"
+turn=$(find "$SCR" -name turn -type f 2>/dev/null)
+ok "scratch-live: the turn's record is there while the turn goes on" test -s "$turn"
+ok "scratch-live: it keeps the failed command, with the value taken out" grep -q 'npm test -- --fixture \[secret removed\]' "$turn"
+ok "scratch-live: and the command that succeeded after it" grep -q 'npm run seed -- \[secret removed\]' "$turn"
+leak scratch-live $ALL NESTED
+SETUP=
+
+# A quoted value over two lines: folded onto one line, and each of its lines on its own.
+SETUP=twoline_env
+play twoline-folded "Noted: Seed previews from the shared fixture | why: the fixture phrase is $FAKE_VIOLET $FAKE_ORCHARD and it mirrors production | applies: everywhere"
+same "twoline-folded: kept, with both lines of the value removed" \
+  "- [L1] Seed previews from the shared fixture | why: the fixture phrase is [secret removed] and it mirrors production | from: $from_user | $tail" "$LESSONS"
+leak twoline-folded $ALL VIOLET ORCHARD
+play twoline-half "Noted: Seed previews from the shared fixture | why: its $FAKE_ORCHARD half mirrors production data | applies: everywhere"
+same "twoline-half: kept, with the one line of the value removed" \
+  "- [L1] Seed previews from the shared fixture | why: its [secret removed] half mirrors production data | from: $from_user | $tail" "$LESSONS"
+leak twoline-half $ALL VIOLET ORCHARD
+SETUP=
+
+# A credential said in plain words, in no .env file.
+play plain-text "Noted: Use the staging login for preview builds | why: the staging password is $FAKE_VIOLET for preview builds | applies: everywhere"
+same "plain-text: kept, with the word after \"password is\" removed" \
+  "- [L1] Use the staging login for preview builds | why: the staging password is [secret removed] for preview builds | from: $from_user | $tail" "$LESSONS"
+leak plain-text $ALL VIOLET
+play plain-text-rule "Noted: The staging password is $FAKE_VIOLET | why: the sandbox turns down every other password | applies: everywhere"
+same "plain-text-rule: no lesson kept" "" "$LESSONS"
+ok "plain-text-rule: Claude is asked to name the variable that holds it" has "$STOPOUT" 'name the variable that holds it'
+leak plain-text-rule $ALL VIOLET
 
 # Lines the plugin writes into a file it does not own (a replaces: rewrite, an exception note, a path repair) go
 # through the full scrubber, as the lesson lines do. Only a line the user wrote, and the plugin left alone, is
@@ -153,7 +221,8 @@ leak clean LONG FIVE THREE PIN PLAIN
 # (rule 3), the strict one keeps it, so it tells the two apart.
 other() {
   project "$1"
-  printf 'SANDBOX_WORD=marigold\n' >>"$P/.env"
+  mkdir -p "$P/api"
+  printf 'SANDBOX_WORD=marigold\nAPP_ENV=test\n' >>"$P/${2:-.env}"
   printf '.env\n' >"$P/.gitignore"
   mkdir -p "$P/scripts" && printf 'node --test\n' >"$P/scripts/test.sh"
   printf '%s\n' '# Shop' '- Run `scripts/test.sh` before a push to marigold.' \
@@ -216,9 +285,17 @@ ok "rewrite, value in the rule: CLAUDE.md is left as it was" cmp -s "$T/rewrite-
 ok "rewrite, value in the rule: Claude is asked to name SANDBOX_WORD" has "$OUT" SANDBOX_WORD
 same "rewrite, value in the rule: the hook keeps Claude going once (exit 2)" 2 "$RC"
 
-# A value that only reads as a secret beside the field before it: the whole line is scrubbed, not each field.
+# The same, with the value only in api/.env.
+other nested-rewrite api/.env
+noted 'Noted: Use pnpm for every build | why: the marigold builds need workspaces | applies: everywhere | replaces: \"Use npm for marigold builds\"'
+same "rewrite, value from api/.env in the why: rewritten, with the value removed" \
+  "- Use pnpm for every build. (why: the [secret removed] builds need workspaces; from: $from_user)" "$(cline 4)"
+same "rewrite, value from api/.env: an untouched line keeps the word (strict)" "$user_line" "$(cline 5)"
+
+# An allowed value (APP_ENV=test) that only reads as a secret beside the field before it: the whole line is
+# scrubbed, not each field.
 other rewrite-across
-noted 'Noted: Use pnpm for every build | why: the registry turns down the default login | who: owl | applies: everywhere | replaces: \"Use npm for marigold builds\"'
+noted 'Noted: Use pnpm for every build | why: the registry turns down the default login | who: test | applies: everywhere | replaces: \"Use npm for marigold builds\"'
 same "rewrite, across fields: the whole written line is scrubbed" \
   "- Use pnpm for every build. (why: the registry turns down the default login; from: [secret removed], $today)" "$(cline 4)"
 full "rewrite, across fields: the full scrubber finds nothing more in it" "$(cline 4)"
