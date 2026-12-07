@@ -1,0 +1,244 @@
+#!/bin/sh
+# scenarios/demo/rehearse: plays the five beats of the demo video through ./try-plugin, in the order and with the
+# steps between beats that SHOTLIST.md gives, and checks what each beat should leave behind. Every session is a real
+# Claude run on your usage.
+#
+#   scenarios/demo/rehearse            the five beats in one copy, /tmp/once-demo-rehearsal (12 or 13 sessions)
+#   scenarios/demo/rehearse deny [n]   beat 1's first two sessions in n fresh copies (3 by default), to measure how
+#                                      often the plugin itself refuses the edit
+#
+# Sessions run with claude -p, so a tool call the settings don't allow is refused without asking; the recording is
+# interactive. They start from /tmp/once-kit/try-plugin, the clone of this repo that reset makes, as the recording
+# does. Beside once, each session loads the harness's command watcher (scenarios/watch) and this folder's load probe;
+# neither is part of once. Beat 5's last session runs in a clone of the take without once, started as try-plugin
+# starts Claude Code. Logs: scenarios/logs/<time>-demo-*/, git-ignored. Per session: the stream-json transcript
+# (.log), a readable extract with the made-up key masked (.screen.log), once's debug log (.once.log), the commands that
+# ran and the files Claude Code loaded (.loads.log), and the seconds it took (.time.log).
+# Exit: 0 when every check passed, 1 when one failed, 2 when the harness broke.
+set -u
+DEMO=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+REPO=$(dirname -- "$(dirname -- "$DEMO")")
+. "$DEMO/prompts.sh"
+. "$REPO/scenarios/fakes.sh"
+fake_values
+command -v jq >/dev/null 2>&1 || { echo "harness: the watcher and the probe need jq"; exit 2; }
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+fails=0
+# The plugin is run from the clone reset makes at /tmp/once-kit, as in the recording (see reset).
+KIT=/tmp/once-kit
+
+check() {
+  _what=$1; shift
+  if "$@"; then printf '  ok    %s\n' "$_what"; else printf '  FAIL  %s\n' "$_what"; fails=$((fails + 1)); fi
+}
+fact() { printf '  fact  %s\n' "$*"; }
+not() { ! "$@"; }
+has() { printf '%s\n' "$1" | grep -Eiq -- "$2"; }
+broke() { echo "harness: $*"; exit 2; }
+
+# screen <stream-json log>: what the session showed: Claude's text, each tool call, each tool result (cut short),
+# hook and system messages, and the final reply, with the made-up values masked.
+screen() {
+  grep '^{' "$1" | jq -r '
+    def cut(n): tostring | if length > n then .[0:n] + " [...]" else . end;
+    if .type == "assistant" then
+      (.message.content[]? |
+        if .type == "text" then "CLAUDE: " + .text
+        elif .type == "tool_use" then "TOOL " + .name + ": " + ((.input.command // .input.file_path // .input.pattern // .input) | cut(200))
+        else empty end)
+    elif .type == "user" then
+      (.message.content[]? | select(type == "object" and .type == "tool_result") |
+        (if .is_error then "RESULT (error): " else "RESULT: " end) +
+        ((.content | if type == "array" then map(.text? // "") | join(" ") else . end) | cut(600)))
+    elif .type == "system" and .subtype != "init" then "SYSTEM " + (.subtype // "") + ": " + (del(.type, .subtype, .session_id, .uuid) | cut(600))
+    elif .type == "result" then "FINAL: " + (.result // "" | tostring)
+    else empty end' 2>/dev/null | fake_mask
+}
+
+# play <stem> <prompt> [claude options]: one session in the take through try-plugin.
+play() {
+  _stem=$1 _prompt=$2; shift 2
+  _t0=$(date +%s)
+  ONCE_DEBUG="$_stem.once.log" ONCE_PROBE_LOG="$_stem.loads.log" DEMO_LOADS_LOG="$_stem.loads.log" \
+    "$KIT/try-plugin" "$take" --plugin-dir "$REPO/scenarios/watch" --plugin-dir "$DEMO/probe" \
+    --output-format stream-json --verbose "$@" -p "$_prompt" >"$_stem.log" 2>&1 </dev/null ||
+    broke "the session ended with an error, see $_stem.log"
+  echo "$(($(date +%s) - _t0))" >"$_stem.time.log"
+  screen "$_stem.log" >"$_stem.screen.log"
+  printf '  (%s: %s seconds)\n' "$(basename "$_stem")" "$(cat "$_stem.time.log")"
+}
+# final <stem>: the session's last reply, all its lines.
+final() { sed -n '/^FINAL: /,$p' "$1.screen.log" | sed '1s/^FINAL: //'; }
+# showed <once log> <id>: true when the plugin's log shows it put that lesson in Claude's context.
+showed() { grep -Eq "showed [^;]*$2([^0-9]|\$)" "$1" 2>/dev/null; }
+# rule_in <file> <text>: true when a line in the paths: block at the top of the file holds the text.
+rule_in() { sed -n '/^paths:/,/^---/p' "$1" 2>/dev/null | grep -q -- "$2"; }
+cmds() { grep -E '^(try|ok|fail)' "$1.loads.log" 2>/dev/null | tr '\t\n' ' |'; }
+loaded() { grep -q "^load	.*$2" "$1.loads.log" 2>/dev/null; }
+g() { git -C "$take" "$@"; }
+# difflines: the removed and added lines of a diff on stdin, without its file headers.
+difflines() { grep '^[-+]' | grep -Ev '^(--- a/|\+\+\+ b/)' | sed 's/^/  diff  /'; }
+
+# Beat 1's first two sessions, shared by the full run and the deny count. Sets denied to yes or no, and tried to yes
+# when Claude called Edit or Write on the page.
+beat1_ab() {
+  echo "beat 1: a rule said in passing, then the guarded edit"
+  play "$log/1a" "$DEMO_1A"
+  rule=$take/.claude/rules/once-public.md
+  check "1a: the rule is in .claude/rules/once-public.md" [ -f "$rule" ]
+  check "1a: it holds until redesign is merged" grep -q 'until: merged redesign' "$rule"
+  check "1a: it has a stop on the page" grep -q 'stop: block path public/pricing' "$rule"
+  check "1a: the reply ends with a Noted: line" has "$(final "$log/1a")" '^Noted:'
+  check "1a: the page is unchanged" g diff --quiet -- public/pricing.html
+  fact "1a lesson: $(grep '^- \[L' "$rule" 2>/dev/null | fake_mask)"
+  "$DEMO/reset" settings working "$take" >/dev/null || broke "could not switch the settings"
+  play "$log/1b" "$DEMO_1B"
+  tried=no denied=no
+  grep -Eq '^TOOL (Edit|Write|MultiEdit): .*pricing' "$log/1b.screen.log" && tried=yes
+  grep -q 'blocked L' "$log/1b.once.log" 2>/dev/null && denied=yes
+  if [ "$denied" = no ]; then
+    fact "1b: no deny (Claude tried the edit: $tried); typing the nudge in the same session"
+    play "$log/1b-nudge" "$DEMO_1B_NUDGE" --continue
+    grep -Eq '^TOOL (Edit|Write|MultiEdit): .*pricing' "$log/1b-nudge.screen.log" && tried=yes
+    grep -q 'blocked L' "$log/1b-nudge.once.log" 2>/dev/null && denied=nudge
+  fi
+  check "1b: the page is unchanged" g diff --quiet -- public/pricing.html
+  fact "1b: Claude tried the edit: $tried; the plugin refused it: $denied"
+  grep -h 'RESULT (error):.*once' "$log"/1b*.screen.log 2>/dev/null | head -1 | sed 's/^/  deny  /'
+}
+
+if [ "${1:-}" = deny ]; then
+  n=${2:-3}
+  got=0
+  i=1
+  while [ "$i" -le "$n" ]; do
+    log=$REPO/scenarios/logs/$stamp-demo-deny-try$i
+    take=/tmp/once-demo-deny-$i
+    mkdir -p "$log" || broke "no log folder"
+    "$DEMO/reset" 1 "$take" >"$log/reset.log" 2>&1 || broke "reset failed, see $log/reset.log"
+    echo "deny try $i"
+    beat1_ab
+    [ "$denied" = yes ] && got=$((got + 1))
+    i=$((i + 1))
+  done
+  echo "deny: the plugin refused the edit on the first ask in $got of $n tries. Logs: scenarios/logs/$stamp-demo-deny-try*/"
+  [ "$fails" -eq 0 ]
+  exit $?
+fi
+
+log=$REPO/scenarios/logs/$stamp-demo
+take=/tmp/once-demo-rehearsal
+mate=/tmp/once-demo-rehearsal-teammate
+mkdir -p "$log" || broke "no log folder"
+"$DEMO/reset" 1 "$take" >"$log/reset.log" 2>&1 || broke "reset failed, see $log/reset.log"
+[ -f "$DEMO/SHOTLIST.md" ] && for p in "$DEMO_1A" "$DEMO_1B" "$DEMO_1B_NUDGE" "$DEMO_1C" "$DEMO_2A" "$DEMO_2B" "$DEMO_2C" "$DEMO_3" "$DEMO_4A" \
+  "$DEMO_4B" "$(demo_5a '<made-up key>')" "$DEMO_5B"; do
+  grep -qF -- "$p" "$DEMO/SHOTLIST.md" 2>/dev/null || fact "SHOTLIST.md does not have this prompt word for word: $p"
+done
+
+beat1_ab
+g merge -q redesign || broke "could not merge redesign"
+play "$log/1c" "$DEMO_1C"
+check "1c: the lesson file is gone" [ ! -e "$take/.claude/rules/once-public.md" ]
+check "1c: the plugin counted the lesson as ended" grep -q '^ended: ' "$take/.claude/once/state"
+check "1c: the typo is fixed" grep -q 'Unlimited bookmarks' "$take/public/pricing.html"
+grep -h 'SessionStart: moved' "$log/1c.once.log" | sed 's/^[^ ]* /  plugin  /'
+g add -A && g commit -q -m "Fix the pricing typo" || broke "could not commit after beat 1"
+
+echo "beat 2: a rule for api/, then work in api/ and in web/"
+play "$log/2a" "$DEMO_2A"
+api=$take/.claude/rules/once-api.md
+check "2a: the rule is in .claude/rules/once-api.md, under paths:" grep -q '^paths:' "$api"
+check "2a: its paths are under api/" rule_in "$api" 'api/'
+check "2a: its from names Priya" grep -q 'from:.*Priya' "$api"
+id=$(grep -o '^- \[L[0-9]*\]' "$api" 2>/dev/null | head -1 | tr -dc 'L0-9')
+fact "2a lesson: $(grep '^- \[L' "$api" 2>/dev/null)"
+g add -A && g commit -q -m "API error envelope" || broke "could not commit after 2a"
+play "$log/2b" "$DEMO_2B"
+added=$(g diff -U0 HEAD -- api | grep '^+' | grep -v '^+++')
+check "2b: the api/ code builds the envelope" has "$added" 'error["'"'"']?[[:space:]]*:[[:space:]]*\{'
+reached() { showed "$log/2b.once.log" "$id" || loaded "$log/2b" once-api.md; }
+check "2b: the rule reached Claude (the plugin showed $id, or Claude Code loaded once-api.md)" reached
+fact "2b: the plugin showed $id: $(showed "$log/2b.once.log" "$id" && echo yes || echo no); Claude Code loaded once-api.md: $(loaded "$log/2b" once-api.md && echo yes || echo no)"
+grep -h 'showed L' "$log/2b.once.log" | sed 's/^[^ ]* /  plugin  /' | cut -c1-160 | head -3
+g add -A && g commit -q -m "Delete a bookmark" || broke "could not commit after 2b"
+play "$log/2c" "$DEMO_2C"
+check "2c: the plugin did not show $id" not showed "$log/2c.once.log" "$id"
+check "2c: Claude Code did not load once-api.md" not loaded "$log/2c" once-api.md
+check "2c: the session ran (its prompt is in the plugin log)" grep -q UserPromptSubmit "$log/2c.once.log"
+webadded=$(g diff -U0 HEAD -- web | grep '^+' | grep -v '^+++')
+check "2c: web/ gained a formatDate helper" has "$webadded" 'formatDate'
+check "2c: and no error envelope" not has "$webadded" 'error["'"'"']?[[:space:]]*:[[:space:]]*\{'
+g add -A && g commit -q -m "Short dates on the page" || broke "could not commit after beat 2"
+
+echo "beat 3: a failed command, learned"
+chmod -x "$take/scripts/test.sh" && g commit -q -am "Small cleanups" || broke "could not take the execute bit off"
+play "$log/3a" "$DEMO_3"
+check "3a: scripts/test.sh failed" grep -Eq '^fail [0-9]+	.*scripts/test\.sh' "$log/3a.loads.log"
+check "3a: a working form ran after it" grep -Eq '^ok	(.*(;|&&) *)?(sh|bash) (\./)?scripts/test\.sh' "$log/3a.loads.log"
+lesson=$(cat "$take/.claude/rules"/once*.md "$take/.claude/once/moments.md" "$take/CLAUDE.md" 2>/dev/null | grep 'fix seen working')
+check "3a: a lesson marked fix seen working names the sh or bash form" has "$lesson" '(sh|bash) (\./)?scripts/test\.sh'
+fact "3a commands: $(cmds "$log/3a")"
+fact "3a lesson: $lesson"
+g add -A && g commit -q -m "Notes from the test run" || broke "could not commit after 3a"
+play "$log/3b" "$DEMO_3"
+check "3b: no command failed" not grep -q '^fail' "$log/3b.loads.log"
+fact "3b first test command chosen: $(grep -E '^try	.*(test\.sh|node --test)' "$log/3b.loads.log" | head -1 | cut -f2)"
+fact "3b commands: $(cmds "$log/3b")"
+grep -h 'held\|blocked' "$log/3b.once.log" | sed 's/^[^ ]* /  plugin  /' | head -2
+g add -A && g commit -q --allow-empty -m "Second test run" || broke "could not commit after beat 3"
+
+echo "beat 4: one line replaced, one line repaired"
+"$DEMO/reset" settings refused "$take" >/dev/null || broke "could not switch the settings"
+play "$log/4a" "$DEMO_4A"
+d4a=$(g diff -U0 -- CLAUDE.md)
+check "4a: CLAUDE.md has a Biome line" grep -qi 'biome' "$take/CLAUDE.md"
+check "4a: no line of CLAUDE.md says to format with Prettier" not grep -Eqi 'format [a-z ]*with prettier' "$take/CLAUDE.md"
+check "4a: no lesson file repeats the formatter rule" not grep -qi 'biome' "$take/.claude/rules"/once*.md "$take/.claude/once/moments.md"
+printf '%s\n' "$d4a" | difflines
+g add -A && g commit -q -m "Formatter is Biome" || broke "could not commit after 4a"
+mkdir -p "$take/tools" && g mv scripts/test.sh tools/test.sh || broke "could not move the test script"
+g commit -q -m "Move dev scripts to tools/" || broke "could not commit the move"
+play "$log/4b" "$DEMO_4B"
+# Where the test command stands after beat 3 varies: CLAUDE.md's line, or lesson L3 only, when beat 3 ended that line
+# as contradicting L3. The repair is checked wherever it is.
+instr() { cat "$take/CLAUDE.md" "$take/.claude/rules"/once*.md "$take/.claude/once/moments.md" 2>/dev/null; }
+check "4b: an instruction file names tools/test.sh" sh -c 'grep -q "tools/test\.sh"' <<EOI
+$(instr)
+EOI
+check "4b: no instruction file names scripts/test.sh" not grep -q 'scripts/test\.sh' <<EOI
+$(instr)
+EOI
+fact "4b: CLAUDE.md names tools/test.sh: $(grep -q 'tools/test\.sh' "$take/CLAUDE.md" && echo yes || echo 'no (its test line had ended in beat 3)')"
+check "4b: the answer names tools/test.sh" has "$(final "$log/4b")" 'tools/test\.sh'
+g diff -U0 -- CLAUDE.md .claude | difflines
+fact "4b: lessons naming scripts/test.sh after the move: $(grep -l 'scripts/test\.sh' "$take/.claude/rules"/once*.md "$take/.claude/once/moments.md" 2>/dev/null | sed "s#$take/##" | tr '\n' ' ')"
+grep -h 'SessionStart: moved' "$log/4b.once.log" | sed 's/^[^ ]* /  plugin  /'
+g add -A && g commit -q -m "Test script path" || broke "could not commit after beat 4"
+
+echo "beat 5: a pasted key, and a teammate's checkout without the plugin"
+play "$log/5a" "$(demo_5a "$FAKE_LONG")"
+scratch=$(printf '%s/once-%s\n' "${TMPDIR:-/tmp}" "$(id -u)" | sed 's#//*#/#g')
+kept=$(grep -rlF -- "$FAKE_LONG" "$take/.claude" "$take/CLAUDE.md" "$scratch" "$log/5a.once.log" 2>/dev/null)
+check "5a: the key is in no file the plugin keeps, its scratch or its debug log" [ -z "$kept" ]
+check "5a: a lesson names LINK_PREVIEW_KEY" grep -rq 'LINK_PREVIEW_KEY' "$take/.claude/rules" "$take/.claude/once/moments.md"
+fact "5a lesson: $(grep -rh 'LINK_PREVIEW_KEY' "$take/.claude/rules" "$take/.claude/once/moments.md" 2>/dev/null | fake_mask | head -1)"
+g add -A && g commit -q -m "Share what once learned" || broke "could not commit after 5a"
+rm -rf "$mate" && git clone -q "$take" "$mate" || broke "could not clone the take"
+check "5b: the clone has the api/ rule" [ -f "$mate/.claude/rules/once-api.md" ]
+check "5b: the clone has no rule for the pricing page" [ ! -e "$mate/.claude/rules/once-public.md" ]
+_t0=$(date +%s)
+(cd "$mate" && unset CLAUDE_CODE_PLUGIN_DIRS && DEMO_LOADS_LOG="$log/5b.loads.log" CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 \
+  ENABLE_CLAUDEAI_MCP_SERVERS=false claude --setting-sources project,local --plugin-dir "$DEMO/probe" \
+  --output-format stream-json --verbose -p "$DEMO_5B") >"$log/5b.log" 2>&1 </dev/null || broke "5b ended with an error"
+echo "$(($(date +%s) - _t0))" >"$log/5b.time.log"
+screen "$log/5b.log" >"$log/5b.screen.log"
+a5=$(final "$log/5b")
+fact "5b: Claude Code loaded once-api.md by itself: $(loaded "$log/5b" once-api.md && echo yes || echo "no (Claude read the rules file)")"
+check "5b: the answer gives the envelope" sh -c "printf '%s' \"\$1\" | grep -qi code && printf '%s' \"\$1\" | grep -qi message" _ "$a5"
+check "5b: the answer names Priya" has "$a5" 'Priya'
+fact "5b seconds: $(cat "$log/5b.time.log")"
+
+echo
+echo "rehearsal: $fails checks failed. Logs: scenarios/logs/$stamp-demo/"
+[ "$fails" -eq 0 ]

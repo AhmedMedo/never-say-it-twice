@@ -1,0 +1,5 @@
+{
+  "name": "once-demo-probe",
+  "version": "0.0.1",
+  "description": "Demo rehearsal only, never part of once: records which instruction files Claude Code loads."
+}

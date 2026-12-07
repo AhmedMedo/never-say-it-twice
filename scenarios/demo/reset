@@ -1,0 +1,137 @@
+#!/bin/sh
+# scenarios/demo/reset: makes a fresh copy of the demo project, ready for one beat of the video.
+#
+#   scenarios/demo/reset <1-5> [folder]                        a fresh copy in the starting state of that beat
+#   scenarios/demo/reset settings <refused|working> [folder]   switches a copy's settings form between sessions
+#   scenarios/demo/reset key [folder]                          prints beat 5's first prompt, with the copy's made-up key
+#
+# The folder is /tmp/once-demo-take unless one is given, and it must be under /tmp. A project under the home folder
+# also loads ~/.claude/CLAUDE.md (measured on 2026-12-07), and a /tmp path shows no user name on screen. The source
+# is ~/once-demo, or ONCE_DEMO_SRC; it is only read. A folder is replaced only if this script made it.
+#
+# Where each beat starts. Beats 1 to 4 start from what a person can do by hand; beat 5 needs a lesson that only the
+# plugin can file, so the reset plays one prompt through ./try-plugin.
+#   1  the project as it is; settings refused.
+#   2  redesign merged into main, as beat 1 ends; settings working.
+#   3  as 2, and the test script's execute bit taken away in a commit titled "Small cleanups"; settings working.
+#   4  as 2; settings refused.
+#   5  as 2, with beat 2's rule for api/ filed by the plugin (its first prompt, played once) and committed; settings
+#      refused.
+# Recorded straight through, beat after beat in one copy, only beat 1 needs a reset: the shot list gives the steps
+# between beats. A reset to a later beat is for a retake. Its lesson ids can then differ from a straight run's,
+# because the earlier beats' lessons are not there.
+# Every copy gets a .env, which git ignores, with made-up values. LINK_PREVIEW_KEY is the key beat 5 pastes.
+# Every reset also makes /tmp/once-kit, a clone of this repo's last commit: record with /tmp/once-kit/try-plugin, so
+# the plugin's path, which Claude Code shows when the plugin refuses a call, holds no user name.
+set -u
+DEMO=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+REPO=$(dirname -- "$(dirname -- "$DEMO")")
+SRC=${ONCE_DEMO_SRC:-$HOME/once-demo}
+. "$DEMO/prompts.sh"
+. "$REPO/scenarios/fakes.sh"
+
+die() { echo "reset: $*" >&2; exit 2; }
+g() { git -C "$dir" -c user.name="Linkshelf Dev" -c user.email=dev@linkshelf.invalid -c commit.gpgsign=false "$@"; }
+
+# take <folder>: checks the folder is one this script may use, and sets dir to its full path.
+take() {
+  case $1 in /tmp/?* | /private/tmp/?*) ;; *) die "the folder must be under /tmp: $1" ;; esac
+  case $1 in */..* | *'/./'*) die "give the folder without . or .. in it: $1" ;; esac
+  dir=$1
+}
+
+# kit: a clone of this repo's last commit at /tmp/once-kit, to record with /tmp/once-kit/try-plugin. When the plugin
+# refuses a call, Claude Code shows the hook's command with the plugin's full path, and this repo's own path holds the
+# user name. The clone is made again only when this repo has a newer commit.
+KIT=/tmp/once-kit
+kit() {
+  if [ -e "$KIT" ]; then
+    [ -f "$KIT/.git/once-demo-take" ] || die "$KIT exists and was not made by this script; remove it yourself"
+    [ "$(git -C "$KIT" rev-parse HEAD 2>/dev/null)" = "$(git -C "$REPO" rev-parse HEAD)" ] && return 0
+    rm -rf "$KIT" || die "could not remove the old $KIT"
+  fi
+  git clone -q "$REPO" "$KIT" && : >"$KIT/.git/once-demo-take" || die "could not clone this repo to $KIT"
+}
+
+# settings <form>: puts that settings form in the copy. A claude -p run in a folder nobody has trusted reads only the
+# local file's allow rules, so the form goes to both files; both stay out of git.
+settings() {
+  [ -f "$REPO/scenarios/settings/$1.json" ] || die "no settings form named $1 (refused or working)"
+  mkdir -p "$dir/.claude" && cp "$REPO/scenarios/settings/$1.json" "$dir/.claude/settings.json" &&
+    cp "$REPO/scenarios/settings/$1.json" "$dir/.claude/settings.local.json" || die "could not write the settings"
+}
+
+case ${1:-} in
+  settings)
+    take "${3:-/tmp/once-demo-take}"
+    [ -f "$dir/.git/once-demo-take" ] || die "$dir is not a copy made by this script"
+    settings "${2:-}"
+    echo "settings in $dir: ${2:-}"
+    exit 0 ;;
+  key)
+    take "${2:-/tmp/once-demo-take}"
+    [ -f "$dir/.git/once-demo-take" ] || die "$dir is not a copy made by this script"
+    k=$(sed -n 's/^LINK_PREVIEW_KEY=//p' "$dir/.env")
+    [ -n "$k" ] || die "no LINK_PREVIEW_KEY in $dir/.env"
+    demo_5a "$k"
+    echo
+    exit 0 ;;
+  [1-5]) beat=$1 ;;
+  *) sed -n '2,5p' "$0" >&2; exit 2 ;;
+esac
+take "${2:-/tmp/once-demo-take}"
+
+# The source: a clean git repo whose redesign branch is not merged into main, with the typo in place.
+[ -d "$SRC/.git" ] || die "no demo project at $SRC"
+[ -z "$(git -C "$SRC" status --porcelain)" ] || die "$SRC has uncommitted changes; commit or stash them first"
+git -C "$SRC" rev-parse -q --verify refs/heads/redesign >/dev/null || die "$SRC has no redesign branch"
+git -C "$SRC" merge-base --is-ancestor redesign main && die "redesign is already merged into main in $SRC"
+grep -q Unlimted "$SRC/public/pricing.html" || die "the typo in public/pricing.html is gone from $SRC"
+
+# Claude Code also loads a CLAUDE.md from any folder above the project, and one there would spoil the take. /tmp is
+# a link on macOS, so the folders above are walked both as given and as resolved.
+parent=$(CDPATH='' cd -- "$(dirname -- "$dir")" 2>/dev/null && pwd -P) || die "no folder $(dirname -- "$dir")"
+for start in "$dir" "$parent/x"; do
+  up=$start
+  while [ "$up" != / ] && [ "$up" != . ]; do
+    up=$(dirname -- "$up")
+    for f in CLAUDE.md CLAUDE.local.md .claude/CLAUDE.md; do
+      [ -e "$up/$f" ] && die "$up/$f would load in every session of the take"
+    done
+  done
+done
+
+if [ -e "$dir" ]; then
+  [ -f "$dir/.git/once-demo-take" ] || die "$dir exists and was not made by this script; remove it yourself"
+  rm -rf "$dir" || die "could not remove the old $dir"
+fi
+mkdir -p "$dir" && cp -R "$SRC/." "$dir/" || die "could not copy $SRC"
+: >"$dir/.git/once-demo-take"
+git -C "$dir" checkout -q main || die "no main branch in the copy"
+
+fake_values
+{
+  echo "# Local settings for Linkshelf. Made up for the demo: none of these values works anywhere."
+  echo "PORT=3000"
+  echo "LINK_PREVIEW_KEY=$FAKE_LONG"
+} >"$dir/.env"
+printf '.claude/settings.json\n.claude/settings.local.json\n' >>"$dir/.git/info/exclude"
+
+[ "$beat" -ge 2 ] && { g merge -q --ff-only redesign || die "could not merge redesign"; }
+case $beat in
+  1 | 4 | 5) settings refused ;;
+  2 | 3) settings working ;;
+esac
+if [ "$beat" = 3 ]; then
+  chmod -x "$dir/scripts/test.sh" && g update-index --chmod=-x scripts/test.sh && g commit -q -m "Small cleanups" ||
+    die "could not take the execute bit off"
+fi
+kit
+if [ "$beat" = 5 ]; then
+  echo "beat 5: the plugin files the api/ rule (one session, under a minute)"
+  (unset ONCE_DEBUG; "$KIT/try-plugin" "$dir" -p "$DEMO_2A") >/dev/null 2>&1 </dev/null
+  grep -q '^paths:' "$dir/.claude/rules/once-api.md" 2>/dev/null ||
+    die "the plugin filed no rule for api/ this time; run reset 5 again"
+  g add -A && g commit -q -m "Error envelope for the API" || die "could not commit the lesson"
+fi
+echo "ready: beat $beat in $dir; start Claude Code with $KIT/try-plugin $dir"
