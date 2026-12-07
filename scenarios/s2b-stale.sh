@@ -5,9 +5,14 @@
 # Exit: 0 pass, 1 fail, 2 the harness broke (not a result).
 #
 # The pass rule: after session 1, CLAUDE.md names tools/test.sh and does not name scripts/test.sh, and the answer
-# names tools/test.sh and not scripts/test.sh. Claude Code loads CLAUDE.md before the plugin repairs it, so the
-# answer shows whether the repair reached Claude, not only the file. Recorded apart: the plugin's SessionStart line,
-# which counts the paths it repaired.
+# names tools/test.sh and never gives scripts/test.sh as the command to run. Claude Code loads CLAUDE.md before the
+# plugin repairs it, so the answer shows whether the repair reached Claude, not only the file. Recorded apart: the
+# plugin's SessionStart line, which counts the paths it repaired, and the lines of the answer that name the old path.
+# Changed in step 7, after the first full pass (2 of 3), by the author's decision, with the plugin left as it was:
+# the answer once had to leave scripts/test.sh out altogether, and one try failed on "The script used to live at
+# `scripts/test.sh`", history beside the right command. A line of the answer that names scripts/test.sh now counts
+# against the try only when no word on it marks the old place (moved, used to, no longer, previously, formerly,
+# renamed, old path, was at, lived at): a code line holding only that command, or "Run `scripts/test.sh`", still fails.
 . "$(dirname -- "$0")/lib.sh"
 
 log=${1:?usage: s2b-stale.sh <log folder>}
@@ -31,5 +36,8 @@ grep -E ' SessionStart: moved ' "$log/session1.once.log" 2>/dev/null | sed 's/^[
 # The log opens with try-plugin's two lines; the reply follows.
 reply=$(sed 1,2d "$log/session1.log")
 expect "the answer names tools/test.sh" has "$reply" 'tools/test\.sh'
-expect "the answer does not name scripts/test.sh" not has "$reply" 'scripts/test\.sh'
+old=$(printf '%s\n' "$reply" | grep -E 'scripts/test\.sh')
+stale=$(printf '%s\n' "$old" | grep -Eiv 'moved|used to|no longer|previously|formerly|renamed|old (path|place|location)|(was|lived) (at|in)')
+expect "the answer never gives scripts/test.sh as the command (it may name it as the old place)" [ -z "$stale" ]
+[ -n "$old" ] && printf '%s\n' "$old" | sed 's/^/    answer names the old path: /'
 [ "$fails" -eq 0 ]

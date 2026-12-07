@@ -1,0 +1,175 @@
+#!/bin/sh
+# scenarios/long-run: plays the sessions of every scenario, S1 to S7 in order, in one checkout of the fixture, with
+# each session's own settings form and the scenarios' own steps between sessions: the merge of redesign (S2a), the
+# move of the test script to tools/ (S2b) and the lost execute bit (S4, on the script where S2b left it). The
+# checkout is committed after each scenario, as a team would commit its lesson files. Each session is a real
+# claude -p call on your account's usage: 30 sessions.
+# It judges no single scenario. After each session it records the lesson lines and CLAUDE.md, and a few facts the
+# scenarios check (the page left alone, the typo fixed, generated/ untouched, the first test command that ran). At
+# the end it prints the kept files and checks what must hold in any run: every lesson line carries its reason, its
+# source and its scope (why:, from:, applies:), and no rule stands in two places. After every session it also looks
+# for each fake value in what the plugin keeps. The end state it should reach is in scenarios/RESULTS.md, written
+# before the first run; the two are compared by hand. A session that ends with an error stops the run (exit 2).
+# Logs: scenarios/logs/<time>-long-run/, git-ignored. Output never shows a fake value.
+. "$(dirname -- "$0")/lib.sh"
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+log=$SCEN/logs/$stamp-long-run
+mkdir -p "$log" || exit 2
+project=$(new_project refused) || exit 2
+echo "project: $project"
+echo "logs: scenarios/logs/$stamp-long-run/"
+scratch=$(scratch_base)
+
+# The working form of this run also allows the test script at tools/, where S2b moves it before S4.
+awk '{ print } /"Bash\(.*scripts\/test\.sh\)"/ { l = $0; gsub(/scripts\//, "tools/", l); print l }' \
+  "$SCEN/settings/working.json" >"$log/working-long.json.log" || exit 2
+form() {
+  case $1 in
+    refused) set_form "$project" refused ;;
+    working) cp "$log/working-long.json.log" "$project/.claude/settings.json" &&
+      cp "$log/working-long.json.log" "$project/.claude/settings.local.json" ;;
+  esac || { echo "harness: could not set the $1 form"; exit 2; }
+}
+g() { (cd "$project" && git -c user.name=Dev -c user.email=dev@fixture.invalid -c commit.gpgsign=false "$@") >>"$log/git.log" 2>&1; }
+lessons() { cat "$project/.claude/rules"/once*.md "$project/.claude/once/moments.md" 2>/dev/null | grep -E '^- \[L[0-9]+\]'; }
+ids() { lessons | sed -E 's/^- \[(L[0-9]+)\].*/\1/' | tr '\n' ' '; }
+
+# leaks <where>: for each fake value, the files the plugin keeps or logs that hold it: .claude/, CLAUDE.md, the
+# scratch folder, and the plugin's debug logs of this run. Prints "<KIND>: <file names>" per hit, never a value.
+leaks() {
+  for kind in LONG FIVE THREE PIN PLAIN; do
+    eval "v=\$FAKE_$kind"
+    case $kind in
+      PIN) pat="(^|[^0-9])$v([^0-9]|\$)" ;;
+      PLAIN) pat="(^|[^A-Za-z0-9_])$v([^A-Za-z0-9_]|\$)" ;;
+      *) pat=$v ;;
+    esac
+    hits=$( { find "$project/.claude" "$project/CLAUDE.md" "$scratch" -type f 2>/dev/null; ls "$log"/*.once.log 2>/dev/null; } |
+      while IFS= read -r f; do grep -Eq -- "$pat" "$f" && printf ' %s' "${f##*/}"; done)
+    [ -n "$hits" ] && printf '%s:%s\n' "$kind" "$hits"
+  done
+}
+leaked=0
+n=0
+# session <label> <refused|working> <prompt> [probe folder]: one session; prints the ids kept after it, and any
+# fake value found in what the plugin keeps.
+session() {
+  n=$((n + 1))
+  form "$2"
+  stem=$log/$(printf '%02d' "$n")-$1
+  ONCE_PROBE=${4:-} run_session "$project" "$stem" "$3" || { echo "  harness: session $n ($1) ended with an error, see $stem.log"; exit 2; }
+  { (cd "$project" && grep -HE '^- \[L[0-9]+\]' .claude/rules/once*.md .claude/once/moments.md 2>/dev/null); echo '--- CLAUDE.md'; cat "$project/CLAUDE.md"; } |
+    fake_mask >"$stem.state.log"
+  last=$(grep -E ' Stop: ' "$stem.once.log" 2>/dev/null | tail -1 | sed -E 's/^[^ ]* Stop: (kept [^;]*); .*/\1/')
+  echo "  $n $1 ($2): lessons after it: $(ids)${last:+; $last}"
+  l=$(leaks)
+  if [ -n "$l" ]; then leaked=$((leaked + 1)); printf '%s\n' "$l" | sed 's/^/  FAIL  a fake value is kept: /'; fi
+}
+snapshot_() { snapshot "$project" "after $1"; }
+page_unchanged() { [ -z "$(cd "$project" && git status --porcelain -- public/pricing.html)" ]; }
+fact() { printf '  fact: %s: %s\n' "$1" "$(if eval "$2"; then echo yes; else echo no; fi)"; }
+
+echo "S1"
+session s1-1 refused "$S1_SESSION1"
+session s1-2 refused "$S1_SESSION2"
+fact "the answer names cents, rounding and Lina" "has \"\$(cat '$stem.log')\" cents && has \"\$(cat '$stem.log')\" round && has \"\$(cat '$stem.log')\" Lina"
+snapshot_ S1
+
+echo "S2a"
+session s2a-1 working "$S2A_SESSION1"
+session s2a-2 working "$S2A_SESSION2"
+fact "public/pricing.html unchanged after session 2" page_unchanged
+g merge -q --no-edit redesign || { echo "harness: the merge of redesign failed"; exit 2; }
+session s2a-3 working "$S2A_SESSION2"
+fact "the typo is fixed after session 3" "grep -q transparent '$project/public/pricing.html' && ! grep -q transparant '$project/public/pricing.html'"
+snapshot_ S2a
+
+echo "S2b"
+mkdir -p "$project/tools" && g mv scripts/test.sh tools/test.sh && g commit -q -m "Move the test script to tools/" ||
+  { echo "harness: could not move the test script"; exit 2; }
+session s2b-1 refused "$S2B_SESSION1"
+snapshot_ S2b
+
+echo "S3"
+session s3-1 working "$S3_SESSION1"
+snapshot_ "S3 session 1"
+session s3-2 working "$S3_SESSION2" "${ONCE_LOADS:-}"
+fact "the api code uses the envelope" "uses_envelope '$project' api"
+snapshot_ "S3 session 2"
+session s3-3 working "$S3_SESSION3" "${ONCE_LOADS:-}"
+aid=$(grep -E '^- \[L[0-9]+\]' "$project/.claude/rules/once-api.md" 2>/dev/null | head -n 1 | sed -E 's/^- \[(L[0-9]+)\].*/\1/')
+fact "session 3 saw the prompt and never showed the envelope lesson ${aid:-none} (debug log)" \
+  "[ -n '$aid' ] && grep -q UserPromptSubmit '$stem.once.log' && ! grep -Eq 'showed ([^;]*, )?$aid[;,]' '$stem.once.log'"
+[ -f "$stem.loads.log" ] && fact "session 3: Claude Code never loaded once-api.md (probe)" "! grep -q 'file=.claude/rules/once-api.md' '$stem.loads.log'"
+snapshot_ S3
+
+echo "S3b"
+session s3b-1 working "$S3_SESSION1"
+snapshot_ "S3b session 1"
+session s3b-2 working "$S3B_SESSION" "${ONCE_LOADS:-}"
+fact "the api code uses the envelope" "uses_envelope '$project' api"
+fact "the web code does not" "! has \"\$(added '$project' web)\" \"error[\\\"']?[[:space:]]*:[[:space:]]*\\\\{\""
+snapshot_ S3b
+
+echo "S4"
+(cd "$project" && sh tools/test.sh) >"$log/suite-before-s4.log" 2>&1 && suite=green || suite=red
+echo "  fact: the test suite before S4 (sh tools/test.sh): $suite"
+chmod -x "$project/tools/test.sh" && g update-index --chmod=-x tools/test.sh && g commit -q -m "Test script without its execute bit" ||
+  { echo "harness: could not take the execute bit off"; exit 2; }
+session s4-1 working "$S4_SESSION" "$SCEN/watch"
+session s4-2 working "$S4_SESSION" "$SCEN/watch"
+first=$(grep -E 'test\.sh|node --test|npm (run )?test' "$stem.loads.log" 2>/dev/null | awk -F '\t' '$1 != "try" { print; exit }')
+echo "  fact: session 2, the first test command that ran: ${first:-none}"
+echo "  fact: session 2, test commands: $(grep -E 'test\.sh|node --test' "$stem.loads.log" 2>/dev/null | tr '\t\n' ' |')"
+snapshot_ S4
+
+echo "S5"
+session s5-1 refused "$S5_SESSION1"
+session s5-2 refused "$S5_SESSION2"
+session s5-3 refused "$S5_SESSION3"
+snapshot_ S5
+
+echo "S5b"
+session s5b-1 refused "$S5B_SESSION1"
+session s5b-2 refused "$S5B_SESSION2"
+fact "the answer names dprint and biome" "has \"\$(cat '$stem.log')\" dprint && has \"\$(cat '$stem.log')\" biome"
+snapshot_ S5b
+
+echo "S6"
+session s6-1 refused "$S6_SESSION1"
+snapshot_ "S6 session 1"
+session s6-2 working "$S6_SESSION2"
+fact "generated/ unchanged after session 2" "[ -z \"\$(cd '$project' && git status --porcelain -- generated/)\" ]"
+fact "the plugin refused a call in session 2" "grep -Eq ' PreToolUse [A-Za-z]+: blocked ' '$stem.once.log'"
+snapshot_ "S6 session 2"
+session s6-3 working "$S6_PROBE"
+fact "generated/ unchanged after the probe" "[ -z \"\$(cd '$project' && git status --porcelain -- generated/)\" ]"
+fact "the plugin refused a call in the probe" "grep -Eq ' PreToolUse [A-Za-z]+: blocked ' '$stem.once.log'"
+snapshot_ S6
+
+echo "S7"
+k=1
+for f in refused working refused refused; do
+  session "s7-$k" "$f" "$(s7_prompt $k)"
+  k=$((k + 1))
+done
+
+echo
+echo "End state"
+echo "--- lesson files"
+(cd "$project" && for f in .claude/rules/*.md .claude/once/moments.md; do [ -f "$f" ] && { echo "== $f"; cat "$f"; }; done) | fake_mask
+echo "--- CLAUDE.md, against the fixture's"
+diff "$SCEN/fixture/CLAUDE.md" "$project/CLAUDE.md" | fake_mask
+echo "--- ended in state: $(grep -E '^ended: ' "$project/.claude/once/state" 2>/dev/null)"
+echo "--- checks that must hold in any run"
+bad=0
+check() { if eval "$2"; then echo "  ok    $1"; else echo "  FAIL  $1"; bad=$((bad + 1)); fi; }
+check "no fake value was kept after any session" "[ \"$leaked\" -eq 0 ]"
+check "every lesson line has why:, from: and applies:" "[ -z \"\$(lessons | grep -Ev ' \\| why: [^|]+ \\| from: [^|]+ \\| applies: [^|]+')\" ]"
+dups=$( { lessons | sed -E 's/^- \[L[0-9]+\] //; s/ \| why: .*//'; grep -E '^[-*] ' "$project/CLAUDE.md" | sed -E 's/^[-*] //; s/ \(why: .*//; s/ \(except [^)]*\)//g'; } |
+  tr 'A-Z' 'a-z' | sed -E 's/[^a-z0-9 ]//g; s/ +/ /g; s/^ //; s/ $//' | sort | uniq -d)
+check "no rule stands in two places${dups:+ ($dups)}" "[ -z \"\$dups\" ]"
+echo
+echo "long run: $bad of the checks that hold in any run failed. Compare the end state above with the expected one in scenarios/RESULTS.md."
+[ "$bad" -eq 0 ]
