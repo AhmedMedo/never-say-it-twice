@@ -49,8 +49,9 @@
 # is already continuing, the rule is filed as a new lesson so it is not lost. A rule written already in another
 # instruction file is not filed again. A rule of 200 characters or more is not filed.
 # After filing: the notes of lessons that ended come off; the secret sweep scrubs every line of our files and every
-# line of the other instruction files (strictly, see scrub.awk) outside a DO NOT EDIT block, where a secret is only
-# reported; and the lint reports duplicate lines and lessons over the caps. Lint findings made this turn keep Claude
+# line of the other instruction files outside a DO NOT EDIT block, where a secret is only reported: in full each line
+# once wrote, strictly (see scrub.awk) each line only the user wrote; and the lint reports duplicate lines and
+# lessons over the caps. Lint findings made this turn keep Claude
 # going; at session start they are passed on.
 
 BEGIN {
@@ -282,7 +283,7 @@ function repair(   n, i, f, j, k, nl) {
   for (k = 1; k <= NO; k++) for (j = 1; j <= ON[k]; j++) {
     if (PROT[k, j]) continue
     nl = fix_line(O[k, j], 0, OS[k] " line " j, OS[k] ":" j, OS[k] " line " j ": ")
-    if (nl != O[k, j]) { O[k, j] = nl; OCH[k] = 1 }
+    if (nl != O[k, j]) { O[k, j] = nl; OCH[k] = 1; OPLUG[k, j] = 1 }
   }
 }
 
@@ -756,6 +757,7 @@ function rewrite_other(k, j, rule, why, from,   line, cr, pre, r, w) {
   O[k, j] = pre r " (why: " w "; from: " from ")" notes_of(line) (cr ? "\r" : "")
   OCH[k] = 1
   OWRITTEN[k, j] = 1
+  OPLUG[k, j] = 1
   REWROTE = part(REWROTE, "rewrote " OS[k] " line " j)
 }
 
@@ -775,6 +777,7 @@ function exc_note(i, sc, id,   note, n, w, k, t, line, cr, p) {
     O[k, t] = line " " note (cr ? "\r" : "")
     OCH[k] = 1
     OWRITTEN[k, t] = 1
+    OPLUG[k, t] = 1
     EXCNOTE = part(EXCNOTE, "noted the exception L" id " on " OS[k] " line " t)
     return
   }
@@ -810,6 +813,7 @@ function drop_notes(   id, n, i, f, j, k, nl, s) {
       if (nl == O[k, j]) continue
       O[k, j] = nl
       OCH[k] = 1
+      OPLUG[k, j] = 1
       NOTEOFF = part(NOTEOFF, "L" id " from " OS[k] " line " j)
       s = nl
       sub(/^[ \t]+/, "", s)
@@ -832,9 +836,12 @@ function move_note(s, from, to,   out, m) {
 }
 
 # secrets(): the secret sweep. Every line of our files that the scrubber would change is written again, scrubbed
-# (save does it). A line of another instruction file is scrubbed strictly where it stands; inside a DO NOT EDIT block
-# it is left as it is, and its file and line are reported once a session, never the value.
-function secrets(   n, i, f, j, k, s, key) {
+# (save does it). A line of another instruction file that once wrote in this run (OPLUG: a path repair, a replaces:
+# rewrite, an exception note put on or taken off) is scrubbed in full, as a lesson line is; a line only the user
+# wrote is scrubbed strictly where it stands. Inside a DO NOT EDIT block a line is left as it is, and its file and
+# line are reported once a session, never the value. Claude gets the new text of a line once, in place of any
+# earlier "now reads" for it.
+function secrets(   n, i, f, j, k, s, key, pre, r) {
   n = our_files()
   for (i = 1; i <= n; i++) {
     f = FILES[i]
@@ -843,10 +850,11 @@ function secrets(   n, i, f, j, k, s, key) {
       REDACT = part(REDACT, shown_name(f) " line " j)
     }
   }
-  SCRUB_STRICT = 1
   for (k = 1; k <= NO; k++) for (j = 1; j <= ON[k]; j++) {
     if (ODEL[k, j]) continue
+    SCRUB_STRICT = !((k, j) in OPLUG)
     s = scrub(O[k, j])
+    SCRUB_STRICT = 0
     if (s == O[k, j]) continue
     if (PROT[k, j]) {
       key = hash("secret " OS[k] " " j)
@@ -861,9 +869,12 @@ function secrets(   n, i, f, j, k, s, key) {
     REDACT = part(REDACT, OS[k] " line " j)
     sub(/^[ \t]+/, "", s)
     sub(/[ \t\r]+$/, "", s)
-    READ[++NREAD] = OS[k] " line " j " now reads: " s
+    pre = OS[k] " line " j " now reads: "
+    r = 1
+    while (r <= NREAD && index(READ[r], pre) != 1) r++
+    if (r > NREAD) NREAD++
+    READ[r] = pre s
   }
-  SCRUB_STRICT = 0
 }
 
 # lint(): duplicate rules (our lessons, and the text lines of the other instruction files outside DO NOT EDIT
