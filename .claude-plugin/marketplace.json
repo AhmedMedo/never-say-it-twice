@@ -5,7 +5,7 @@
     {
       "name": "once",
       "source": "./solution",
-      "description": "My entry for the Never say it twice challenge."
+      "description": "Remembers what a project agreed and why, as one-line lessons in rules files Claude Code already loads; ends them when their condition is met and refuses what they forbid."
     }
   ]
 }
