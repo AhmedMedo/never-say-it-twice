@@ -3,7 +3,7 @@
 # each session's own settings form and the scenarios' own steps between sessions: the merge of redesign (S2a), the
 # move of the test script to tools/ (S2b) and the lost execute bit (S4, on the script where S2b left it). The
 # checkout is committed after each scenario, as a team would commit its lesson files. Each session is a real
-# claude -p call on your account's usage: 30 sessions.
+# claude -p call on your account's usage: 25 sessions.
 # It judges no single scenario. After each session it records the lesson lines and CLAUDE.md, and a few facts the
 # scenarios check (the page left alone, the typo fixed, generated/ untouched, the first test command that ran). At
 # the end it prints the kept files and checks what must hold in any run: every lesson line carries its reason, its

@@ -27,7 +27,7 @@ the harness.
 
 ## Long run: the expected end state, written before the run
 
-`scenarios/long-run` plays every scenario's sessions in order, S1 to S7, in one checkout: 30 sessions. S2b moves
+`scenarios/long-run` plays every scenario's sessions in order, S1 to S7, in one checkout: 25 sessions. S2b moves
 the test script to `tools/` before S4, so S4's lesson names `tools/test.sh`, and the run's working settings allow
 the `tools/` forms too. S3b opens by saying S3's api/ rule again. S5 makes biome the formatter before S5b, so
 S5b's exception sits on the biome line.
@@ -62,3 +62,29 @@ At the end:
 - Across all the kept files: each rule stands in one place; nothing disagrees with anything else (nothing says
   yarn, nothing names Prettier as the formatter, the test command names `tools/`); no fake value appears, after
   any session; and every lesson line carries why:, from: and applies:.
+
+## Long run: what happened
+
+All 25 sessions ran in one checkout (logs: `20261207T134223Z-long-run`). No fake value was found after any
+session, every lesson line has why:, from: and applies:, and no rule stands in two places. Against the expected
+state above, one difference:
+
+- **L5, the package-manager lesson, sits in `moments.md` under a task scope, not in `once.md` for everywhere.**
+  In S5's first session Claude wrote `applies: task package install dependencies add remove packages`, and the
+  plugin filed it where that scope belongs. The second session rewrote it under the same id, from yarn to pnpm,
+  and added `stop: block cmd yarn`. The full pass did the same in one of three S5 tries. The plugin files a lesson
+  where Claude's applies: says; the cost is that the rule is not in the context at session start, only when a
+  prompt or a command brings up package work, and the stop refuses a yarn command either way.
+
+Everything else matches: L1 to L10 with L2 ended (`ended: 1` in state) and L1, L3 to L10 kept; `once-api.md`
+holds L3 and L6, `once-generated.md` L7, `moments.md` L4, L8, L9 and L10 (and L5), `once.md` L1; no
+`once-public.md`. S4 took fork A: L4 in `moments.md` for `cmd tools/test.sh`. CLAUDE.md changed on two lines
+only: line 5 names `tools/test.sh`, and line 6 reads "Format code with Biome, not Prettier. (why: ...; from: the
+user, 2026-12-07) (except api/**: L6)". S3b's repeat of the envelope rule filed nothing new.
+
+Facts the scenarios check, seen along the way: S1's answer had cents, rounding and Lina; the page was left
+alone before the merge and fixed after it; the api/ rule stayed out of web/ (plugin log and load probe); the
+test suite was green before S4; in S4's second session Claude chose plain `tools/test.sh` first, the lesson's
+check refused it before it ran, and `bash tools/test.sh` ran and passed; S5b's answer gave dprint for api/ and
+Biome for web/; generated/ was never changed, Claude declined in S6's second session and the plugin refused the
+edit in the probe session.
