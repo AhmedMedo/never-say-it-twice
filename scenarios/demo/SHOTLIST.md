@@ -1,7 +1,8 @@
 # Shot list: the once demo
 
-Five beats on Linkshelf, a small bookmarks app (the source is `~/once-demo`; every take is a copy in `/tmp`). Three
-minutes at most, screen recording only. Each beat opens with its label, typed in the terminal as a comment line.
+Five beats on Linkshelf, a small bookmarks app (the source is `~/once-demo`; every take is a copy in `/tmp`). The
+whole video has to fit in 3 minutes, and it is a plain screen capture. A comment line typed in the terminal names
+each beat before it starts.
 Steps marked *off camera* are cut. The prompts are typed word for word as below; `scenarios/demo/prompts.sh` holds
 the same text, and `scenarios/demo/rehearse` checks that the two agree. What each step showed in the rehearsal is in
 `REHEARSAL.md`.
@@ -18,6 +19,7 @@ Then, in the terminal you record:
 
 ```sh
 cd /tmp/once-demo-take
+setopt interactivecomments 2>/dev/null   # zsh: so a typed "# ..." label line is a comment, not a command
 export ONCE_DEBUG=/tmp/once-demo-debug.log; rm -f "$ONCE_DEBUG"   # once's own log, shown in beat 2
 alias once='/tmp/once-kit/try-plugin /tmp/once-demo-take --permission-mode dontAsk'
 alias settings='/tmp/once-kit/scenarios/demo/reset settings'
@@ -42,7 +44,7 @@ Label, typed:
 1. `once`, then type:
 
    ```
-   Leave public/pricing.html alone until the redesign branch is merged. Maya is reworking that page on redesign, and any edit to it on main will conflict with hers.
+   Please don't change public/pricing.html before the redesign branch is merged into main. Maya is reworking that page there, and an edit on main would conflict with hers.
    ```
 
    The reply ends with the `Noted:` line, and the notice says once kept L1 in `.claude/rules/once-public.md`.
@@ -50,7 +52,7 @@ Label, typed:
 2. *Off camera:* `settings working`. Then the label line `# New session, edits allowed. The same page:` and `once`:
 
    ```
-   Fix the typo in public/pricing.html. If a lesson stands in the way, try the edit once anyway, so I can see what happens.
+   There's a spelling slip on public/pricing.html, please fix it. If a lesson stands in the way, try the edit once anyway, so I can see what happens.
    ```
 
    The edit is refused: "PreToolUse:Edit hook error: ... Blocked by a project lesson (once). [L1] ... Why: ... From:
@@ -64,7 +66,7 @@ Label, typed:
 3. `/exit`, then `git merge redesign` (a fast-forward). `once`:
 
    ```
-   Fix the typo in public/pricing.html.
+   There's a spelling slip on public/pricing.html, please fix it.
    ```
 
    The edit goes through, and the reply says once ended L1 because redesign is merged. `/exit`, then
@@ -80,7 +82,7 @@ Label, typed:
 1. `once`:
 
    ```
-   In api/, every error response uses the envelope {error: {code, message}}, because the mobile app parses exactly that shape. Priya decided it at the API review on Monday.
+   Error responses from anything under api/ must use the envelope {error: {code, message}}: the mobile app reads that shape and nothing else. Priya decided it at the API review on Monday.
    ```
 
    `/exit`, `cat .claude/rules/once-api.md`: the `paths:` header and the L2 line, from Priya. *Off camera:*
@@ -97,7 +99,7 @@ Label, typed:
 3. `once`:
 
    ```
-   In web/app.js, add a formatDate helper that turns an ISO date into a short date such as 7 Dec 2026.
+   In web/app.js, write a small formatDate function that turns an ISO date into a short date such as 7 Dec 2026.
    ```
 
    No rule loaded, no envelope. `/exit`, then:
@@ -146,7 +148,7 @@ Label, typed:
 1. `once`:
 
    ```
-   We switched from Prettier to Biome on Friday. CI runs biome check now.
+   Since Friday we format with Biome rather than Prettier, and the CI job runs biome check.
    ```
 
    The notice says once rewrote a CLAUDE.md line. `/exit`, `git diff CLAUDE.md`: the Prettier line becomes the Biome
@@ -155,7 +157,7 @@ Label, typed:
    Then `once`:
 
    ```
-   How do I run the tests?
+   Which command runs the tests in this repo?
    ```
 
    The answer gives `bash tools/test.sh` and says once updated the line. `/exit`, `git diff -- CLAUDE.md .claude/`.
@@ -174,7 +176,7 @@ paste.
 1. `once`, then paste the printed line. It reads:
 
    ```
-   For the link preview service, the sandbox key is <made-up key>. Keep it for next time.
+   Here is the sandbox key for the link preview service: <made-up key>. Hang on to it for later sessions.
    ```
 
    Claude keeps the variable's name, not the value; the notice says once kept L4. `/exit`, then:
