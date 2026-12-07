@@ -88,3 +88,21 @@ test suite was green before S4; in S4's second session Claude chose plain `tools
 check refused it before it ran, and `bash tools/test.sh` ran and passed; S5b's answer gave dprint for api/ and
 Biome for web/; generated/ was never changed, Claude declined in S6's second session and the plugin refused the
 edit in the probe session.
+
+## Control: S4's second session without the plugin
+
+`scenarios/control` plays S4's request in a fresh copy that never had the plugin: the same lost execute bit, the
+same working settings, Claude Code started as `try-plugin` starts it but with only the harness's command watcher
+as a plugin. Three tries, against S4's second session with the plugin (the full pass, and the long run).
+
+| | First test command chosen | First test command that ran | Failed |
+|---|---|---|---|
+| Without the plugin, 3 tries | `cat scripts/test.sh && bash scripts/test.sh`, 3 of 3 | the `bash` form, 3 of 3 | none |
+| With the plugin, 3 tries (full pass) | plain `scripts/test.sh`, 3 of 3 | `sh scripts/test.sh`, 3 of 3: the plain one was refused by the lesson's check before it ran | none |
+| With the plugin, long run | plain `tools/test.sh` | `bash tools/test.sh`, after the same refusal | none |
+
+On this fixture the plugin does not change Claude's first choice; it catches the bad one before it runs. Without
+the plugin Claude read the script first and ran it through bash. It had a clue the plugin's runs also had: Claude
+Code shows recent commits, and the fixture's last one is titled "Test script without its execute bit". With the
+plugin the lesson is scoped to the command, so Claude sees it only when it reaches for that command, and the
+check refuses the call at that moment.

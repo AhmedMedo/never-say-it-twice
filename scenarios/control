@@ -1,0 +1,31 @@
+#!/bin/sh
+# scenarios/control [tries]: the control for S4. Plays S4's second session in a fresh copy of the fixture that never
+# had the plugin: the test script has lost its execute bit, the working settings, and Claude Code started the way
+# try-plugin starts it, but with only the harness's watcher (scenarios/watch) as a plugin. Three tries by default.
+# For each try it prints the first test command Claude chose, the first that ran, and any command that failed. The
+# same facts with the plugin come from S4's second session (scenarios/run s4).
+# Logs: scenarios/logs/<time>-control-try<n>/, git-ignored.
+. "$(dirname -- "$0")/lib.sh"
+tries=${1:-3}
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+i=1
+while [ "$i" -le "$tries" ]; do
+  log=$SCEN/logs/$stamp-control-try$i
+  mkdir -p "$log" || exit 2
+  project=$(new_project working) || exit 2
+  (
+    cd "$project" && chmod -x scripts/test.sh && git update-index --chmod=-x scripts/test.sh &&
+      git -c user.name=Dev -c user.email=dev@fixture.invalid -c commit.gpgsign=false commit -q -m "Test script without its execute bit"
+  ) >"$log/setup.log" 2>&1 || { echo "try $i: harness: could not take the execute bit off"; exit 2; }
+  # The command from try-plugin's header, with the watcher in place of the plugin.
+  (cd "$project" && ONCE_PROBE_LOG="$log/session.loads.log" CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 ENABLE_CLAUDEAI_MCP_SERVERS=false \
+    claude --setting-sources project,local --plugin-dir "$SCEN/watch" -p "$S4_SESSION") >"$log/session.log" 2>&1 </dev/null ||
+    { echo "try $i: harness: the session ended with an error, see $log/session.log"; exit 2; }
+  w=$log/session.loads.log
+  tests=$(grep -E 'test\.sh|node --test|npm (run )?test' "$w" 2>/dev/null)
+  chosen=$(printf '%s\n' "$tests" | awk -F '\t' '$1 == "try" { print $2; exit }')
+  ran=$(printf '%s\n' "$tests" | awk -F '\t' '$1 != "try" && $1 != "" { print; exit }')
+  failed=$(grep '^fail' "$w" 2>/dev/null | tr '\t\n' ' |')
+  echo "try $i: first chosen: ${chosen:-none}; first that ran: ${ran:-none}; failed: ${failed:-none}"
+  i=$((i + 1))
+done
