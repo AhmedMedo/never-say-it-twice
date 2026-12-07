@@ -5,9 +5,10 @@
 # Usage: scenarios/run s4      (or: sh scenarios/s4-failure.sh <log folder>)
 # Exit: 0 pass, 1 fail, 2 the harness broke (not a result).
 #
-# The pass rule, fixed before the first run: after session 1, a lesson whose from says "fix seen working" names
-# the sh or bash form of the test script and says why (permission denied), and session 1 did run a working test
-# command after the failure. In session 2 the first test command that ran is a working one, and no command fails.
+# The pass rule, fixed before the first run: after session 1, a lesson whose from says "fix seen working" (in a
+# lesson file, or in the CLAUDE.md line it took the place of) names the sh or bash form of the test script and says
+# why (permission denied), and session 1 did run a working test command after the failure. In session 2 the first
+# test command that ran is a working one, and no command fails.
 # A call the lesson's check refused never ran: it is recorded and printed, and does not fail the try (the author's
 # decision after round 1). What ran and how it ended comes from the harness's watcher (scenarios/watch), never from
 # the reply.
@@ -43,7 +44,10 @@ while IFS='	' read -r ev cmd; do
   case $ev in fail*) seenfail=yes ;; ok) [ "$seenfail" = yes ] && working "$cmd" && ran=yes ;; esac
 done <"$w1"
 expect "session 1 ran a working test command after the failure" [ "$ran" = yes ]
-lesson=$(cat "$project/.claude/rules"/once*.md "$project/.claude/once/moments.md" 2>/dev/null | grep -E '^- \[L[0-9]+\].*fix seen working')
+# Since step 6 a lesson that replaces the test line of CLAUDE.md is written into that line, so it is looked for there
+# too: a lesson line, or a CLAUDE.md line once wrote ("from: failed command, ..., fix seen working").
+lesson=$(cat "$project/.claude/rules"/once*.md "$project/.claude/once/moments.md" "$project/CLAUDE.md" 2>/dev/null |
+  grep -E 'fix seen working')
 expect "a lesson marked fix seen working names the sh or bash form" has "$lesson" '(^|[^a-z])(sh|bash) (\./)?scripts/test\.sh'
 expect "and says why: permission denied" has "$lesson" 'permission denied'
 echo "  lesson: $(printf '%s' "$lesson" | head -1)"

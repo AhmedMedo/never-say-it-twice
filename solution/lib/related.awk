@@ -3,8 +3,9 @@
 # lessons.awk: awk -f scrub.awk -f lessons.awk -f related.awk <prompt
 # ONCE_RELFILES lists the files to read, one per line: "L<tab><shown name><tab><path>" for a lesson file (only its
 # lesson lines count), "F<tab><shown name><tab><path>" for an instruction file (every line of text counts, but not
-# headings, frontmatter or code blocks). A line scores one point for each word of the message it shares; words that
-# only say the rule is being repeated don't count. Nothing of the message is printed.
+# headings, frontmatter or code blocks; with ONCE_RELMODE=lasting, only its list items). A line scores one point
+# for each word of the message it shares; words that only say the rule is being repeated don't count. Nothing of the
+# message is printed.
 # Output: "text <line>" lines for the context, scrubbed, and one "log <labels>" line.
 
 BEGIN {
@@ -46,6 +47,9 @@ function read_file(kind, shown, path,   line, n, fm, code, id) {
     if (fm) { if (line == "---") fm = 0; continue }
     if (line ~ /^ *(```|~~~)/) { code = !code; continue }
     if (code || line ~ /^ *#/ || line ~ /^ *$/) continue
+    # For a message that may hold a new rule, only the list items of an instruction file: its prose describes the
+    # project, and a new rule takes the place of a rule, never of a description.
+    if (ENVIRON["ONCE_RELMODE"] == "lasting" && line !~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/) continue
     consider(line, shown ":" n ": " line, shown ":" n)
   }
   close(path)

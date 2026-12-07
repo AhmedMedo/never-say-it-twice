@@ -34,6 +34,24 @@
 # commands, in order: "fail <checksum> <exit> <command>" and "ok <checksum> <command>", the commands scrubbed),
 # ONCE_FAILCOUNTED (the checksums counted in state this session) and ONCE_STATE (the state file, for the counts).
 # A lesson marked learned: failure is filed only as the record allows (see fail_noted), never as the reply claims.
+#
+# One rule lives in one place. A Noted: line that names what it changes, with replaces: or except: (a lesson id, a
+# file:line, or words copied from the line), is settled first, in resolve(), and only then can an id move:
+#   - a scoped rule (path, cmd or task) whose target holds everywhere (a lesson of once.md, a line of CLAUDE.md or
+#     of a rules file with no paths:) is an exception, whichever word was used: the old line stays where it is and
+#     gains "(except <scope>: L<new id>)", and the new rule is filed under an id of its own. The note goes when that
+#     lesson ends, and the exception stays when the old rule ends;
+#   - otherwise it replaces: a lesson is rewritten under its id, and moves to the file its new applies calls for
+#     (several ids: the lowest stays, the others merge into it); a line of another file is rewritten where it
+#     stands, as "<rule> (why: ...; from: ...)", when the rule is plain (no until, no stop of Claude's own) and holds
+#     where that file does, else the line goes and the lesson is filed.
+# A target that is not found, or matches more than one line, files nothing and keeps Claude going once; when Claude
+# is already continuing, the rule is filed as a new lesson so it is not lost. A rule written already in another
+# instruction file is not filed again. A rule of 200 characters or more is not filed.
+# After filing: the notes of lessons that ended come off; the secret sweep scrubs every line of our files and every
+# line of the other instruction files (strictly, see scrub.awk) outside a DO NOT EDIT block, where a secret is only
+# reported; and the lint reports duplicate lines and lessons over the caps. Lint findings made this turn keep Claude
+# going; at session start they are passed on.
 
 BEGIN {
   TODAY = ENVIRON["ONCE_TODAY"]
@@ -67,8 +85,13 @@ END {
   repair()
   relocate()
   sweep()
+  # What each Noted: line replaces, or makes an exception to, is found before any Ended: or Noted: changes a line.
+  for (i = 1; i <= NN; i++) resolve(i)
   for (i = 1; i <= NE; i++) file_ended(i)
   for (i = 1; i <= NN; i++) file_noted(i)
+  drop_notes()
+  secrets()
+  lint()
   if (!START) for (i = 1; i <= NFAIL; i++) if (!(FAILCK[i] in FAILCOUNTED)) print "failcount\t" FAILCK[i]
   save("once.md")
   for (i = 1; i <= NPF; i++) save(PF[i])
@@ -160,7 +183,8 @@ function load(f, path,   line, n, id) {
       if ((id = lesson_id(line))) {
         ID[f, n] = id
         if (id > MAXID) MAXID = id
-        SEEN[f, norm(rule_of(line))] = id
+        SEEN[f, rule_key(rule_of(line))] = id
+        if (f == "once.md") ONCE_AT_LOAD++
       }
     }
   if (path != "") close(path)
@@ -209,7 +233,9 @@ function our_files(   n, i) {
 
 # load_others(): reads the project's own instruction files, named in ONCE_OTHERS ("<shown name><tab><path>", with
 # "<tab>noeol" when the file does not end in a newline), and marks the lines of their DO NOT EDIT blocks.
-function load_others(   n, f, i, p, m, line) {
+# A file with no paths: frontmatter holds everywhere (OEVERY); OGLOBS has the globs of one that has. OKEY maps the
+# rule each text line states (other_rule, normalised) to its file:line, for the rule that is written already.
+function load_others(   n, f, i, p, m, line, j, fm, code, s) {
   n = split(ENVIRON["ONCE_OTHERS"], f, "\n")
   NO = 0
   for (i = 1; i <= n; i++) {
@@ -222,6 +248,20 @@ function load_others(   n, f, i, p, m, line) {
     close(p[2])
     ON[NO] = m
     protect(O, NO, m)
+    OGLOBS[NO] = frontmatter_globs(O, NO, m)
+    OEVERY[NO] = OGLOBS[NO] == ""
+    fm = code = 0
+    for (j = 1; j <= m; j++) {
+      line = O[NO, j]
+      sub(/\r$/, "", line)
+      if (j == 1 && line == "---") { fm = 1; continue }
+      if (fm) { if (line == "---") fm = 0; continue }
+      if (line ~ /^[ \t]*(```|~~~)/) { code = !code; continue }
+      if (code || line ~ /^[ \t]*(#|<|$)/) continue
+      OTEXT[NO, j] = 1
+      s = norm(other_rule(line))
+      if (s != "" && !(s in OKEY)) OKEY[s] = OS[NO] ":" j
+    }
   }
 }
 
@@ -293,8 +333,9 @@ function sweep(   n, i, f, j, id) {
       if (!id || GONE[f, j] || !(id in MET)) continue
       GONE[f, j] = 1
       CHANGED[f] = 1
-      delete SEEN[f, norm(rule_of(L[f, j]))]
+      delete SEEN[f, rule_key(rule_of(L[f, j]))]
       SWEPT[id] = 1
+      ENDSET[id] = 1
       NENDED++
       ENDNOTE[++NEND] = "L" id " ended: " until_reason(lesson_field(L[f, j], "until"))
       print "forget\tL" id
@@ -326,8 +367,141 @@ function add_line(f, line, id) {
   LN[f]++
   L[f, LN[f]] = line
   ID[f, LN[f]] = id
-  SEEN[f, norm(rule_of(line))] = id
+  SEEN[f, rule_key(rule_of(line))] = id
   CHANGED[f] = 1
+  NEWID[id] = 1
+}
+
+# find_id(id): 1 when lesson L<id> is in one of our files and has not ended; FID_F and FID_N say where.
+function find_id(id,   n, i, f, j) {
+  n = our_files()
+  for (i = 1; i <= n; i++) {
+    f = FILES[i]
+    for (j = 1; j <= LN[f]; j++) if (ID[f, j] == id && !GONE[f, j]) { FID_F = f; FID_N = j; return 1 }
+  }
+  return 0
+}
+
+# kill(f, n): the lesson on line n of f goes.
+function kill(f, n) {
+  GONE[f, n] = 1
+  CHANGED[f] = 1
+  delete SEEN[f, rule_key(rule_of(L[f, n]))]
+}
+
+# resolve(i): finds what the replaces: or except: field of the i-th Noted: line names, before any line changes.
+# Sets TK[i]: "" (none given), "ids" (TIDS[i], " 3 5"), "line" (TOK[i] and TOJ[i], a line of another instruction
+# file), "none" or "many" (TMSG[i] says what was found). TEXC[i] is 1 for an exception: the rule Claude wrote has a
+# path, cmd or task scope, and the target holds everywhere. The target of a replace is claimed, so an Ended: for
+# the same lesson or line in this reply leaves it to the replace; the target of an exception is not.
+function resolve(i,   t, u, ids, n, w, k, list, miss, id, ref, q, nq, m, f, j, hk, hj, hid, sc, every) {
+  TK[i] = ""
+  t = N[i, "except"]
+  TWORD[i] = "except"
+  if (t == "") { t = N[i, "replaces"]; TWORD[i] = "replaces" }
+  if (t == "") return
+  t = straight(t)
+  u = unwrap(t)
+  if (match(u, /^\[?[Ll][0-9]+\]?(( *, *| +and +)\[?[Ll][0-9]+\]?)*/) && substr(u, RLENGTH + 1, 1) !~ /[A-Za-z0-9]/) {
+    ids = substr(u, 1, RLENGTH)
+    gsub(/[^Ll0-9]+/, " ", ids)
+    gsub(/[Ll]/, "", ids)
+    n = split(ids, w, " ")
+    list = miss = ""
+    for (k = 1; k <= n; k++) {
+      if (w[k] == "") continue
+      id = w[k] + 0
+      if (index(list " ", " " id " ")) continue
+      if (find_id(id)) list = list " " id
+      else miss = join(miss, "L" id)
+    }
+    if (miss != "" || list == "") {
+      TK[i] = "none"
+      TMSG[i] = "once has no lesson " miss " to " (TWORD[i] == "except" ? "make an exception to" : "replace") \
+        "; check the id in .claude/rules/ and .claude/once/moments.md."
+      return
+    }
+    TK[i] = "ids"
+    TIDS[i] = list
+  } else {
+    ref = u
+    gsub(/[`*]/, "", ref)
+    if (match(ref, /(\.\/)?[A-Za-z0-9._\/-]+[.]md(:| line )[0-9]+/)) resolve_ref(i, substr(ref, RSTART, RLENGTH))
+    else {
+      q = match(t, /"[^"]+"/) ? substr(t, RSTART + 1, RLENGTH - 2) : u
+      nq = qnorm(q)
+      m = 0
+      list = ""
+      n = our_files()
+      for (k = 1; k <= n && nq != ""; k++) {
+        f = FILES[k]
+        for (j = 1; j <= LN[f]; j++) {
+          if (!ID[f, j] || GONE[f, j] || !index(qnorm(rule_of(L[f, j])), nq)) continue
+          m++
+          hid = ID[f, j]
+          hk = 0
+          list = join(list, "L" hid)
+        }
+      }
+      for (k = 1; k <= NO && nq != ""; k++) for (j = 1; j <= ON[k]; j++) {
+        if (ODEL[k, j] || !OTEXT[k, j] || !index(qnorm(O[k, j]), nq)) continue
+        m++
+        hk = k
+        hj = j
+        list = join(list, OS[k] ":" j)
+      }
+      if (m == 1 && hk) { TK[i] = "line"; TOK[i] = hk; TOJ[i] = hj }
+      else if (m == 1) { TK[i] = "ids"; TIDS[i] = " " hid }
+      else if (m == 0) {
+        TK[i] = "none"
+        TMSG[i] = "once found no line with the words \"" q "\" in CLAUDE.md, .claude/rules/ or the lessons."
+      } else {
+        TK[i] = "many"
+        TMSG[i] = "The words \"" q "\" match " m " lines (" list ")."
+      }
+    }
+  }
+  if (TK[i] != "ids" && TK[i] != "line") return
+  sc = scope(N[i, "applies"])
+  every = 1
+  if (TK[i] == "line") every = OEVERY[TOK[i]]
+  else {
+    n = split(TIDS[i], w, " ")
+    for (k = 1; k <= n; k++) if (w[k] != "" && find_id(w[k] + 0) && FID_F != "once.md") every = 0
+  }
+  TEXC[i] = (sc == "path" || sc == "moment") && every
+  if (TEXC[i]) return
+  if (TK[i] == "line") CLAIMLINE[TOK[i], TOJ[i]] = 1
+  else {
+    n = split(TIDS[i], w, " ")
+    for (k = 1; k <= n; k++) if (w[k] != "") CLAIMID[w[k] + 0] = 1
+  }
+}
+
+# resolve_ref(i, ref): a replaces: or except: given as <file>:<line> or "<file> line <n>".
+function resolve_ref(i, ref,   ln, f, n, k) {
+  ln = ref
+  sub(/^.*(:| line )/, "", ln)
+  f = substr(ref, 1, length(ref) - length(ln))
+  sub(/(:| line )$/, "", f)
+  sub(/^\.\//, "", f)
+  ln += 0
+  TK[i] = "none"
+  n = our_files()
+  for (k = 1; k <= n; k++) {
+    if (shown_name(FILES[k]) != f) continue
+    if (ln >= 1 && ln <= LN[FILES[k]] && ID[FILES[k], ln] && !GONE[FILES[k], ln]) { TK[i] = "ids"; TIDS[i] = " " ID[FILES[k], ln] }
+    else TMSG[i] = "Line " ln " of " f " holds no lesson; name a lesson by its id (L<id>)."
+    return
+  }
+  for (k = 1; k <= NO; k++) {
+    if (OS[k] != f) continue
+    if (ln < 1 || ln > ON[k] || ODEL[k, ln] || !OTEXT[k, ln])
+      TMSG[i] = f " has no line " ln " with text; check the line number, or quote five to eight words from the line instead."
+    else { TK[i] = "line"; TOK[i] = k; TOJ[i] = ln }
+    return
+  }
+  TMSG[i] = "once found no instruction file " f "; it changes lines in CLAUDE.md, .claude/CLAUDE.md and .claude/rules/."
 }
 
 # relocate(): moves every lesson whose applies field calls for another file there, keeping its id and writing its
@@ -354,7 +528,8 @@ function relocate(   i, j, f, n, a, d, files) {
 }
 
 # file_noted(i): scrubs, checks and files the i-th Noted: line.
-function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, w, f, line, from, key, id, failure) {
+function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, w, f, from, key, id, failure, tk, exc, own,
+  sc, globs, inplace, k, j, note, tail) {
   bad = 0
   names = ""
   rule = scrub(N[i, "text"])
@@ -384,13 +559,56 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
     TELL = TELL " once did not keep \"" rule "\": a lesson needs a why. Write the Noted: line again with why: <the reason>."
     return
   }
+  if (length(rule) >= 200) {
+    NDROP++
+    TELL = TELL " once did not keep \"" substr(rule, 1, 60) "...\": a lesson's rule stays under 200 characters. Write the" \
+      " Noted: line again with the rule in one shorter sentence, and the reason in its why."
+    return
+  }
+  tk = TK[i]
+  exc = TEXC[i]
+  if (tk == "none" || tk == "many") {
+    if (ENVIRON["ONCE_AGAIN"] != "true") {
+      NDROP++
+      TELL = TELL " " TMSG[i] " So once kept nothing for \"" rule "\", rather than leave the old line beside it. Write the" \
+        " Noted: line again with " TWORD[i] ": <the lesson id, or file:line, or five to eight words copied from the one line" \
+        " it changes>; if it changes nothing written, leave " TWORD[i] ": out."
+      return
+    }
+    # Already continuing: kept as a new lesson rather than lost, and the receipt says what was not found.
+    UNFOUND = join(UNFOUND, "\"" substr(rule, 1, 60) "\"")
+    tk = ""
+    exc = 0
+  }
+  own = stp
+  sc = scope(applies)
+  globs = SCOPE_GLOBS
+  until_parse(until)
+  inplace = 0
+  k = TOK[i]
+  j = TOJ[i]
+  if (tk == "line" && !exc) {
+    if (PROT[k, j]) {
+      NDROP++
+      PROTNOTE = part(PROTNOTE, OS[k] " line " j " is in a block marked DO NOT EDIT, so once left it as it is")
+      TELL = TELL " once did not keep \"" rule "\": the line it replaces, " OS[k] " line " j ", is in a block marked DO NOT" \
+        " EDIT, so once left it, and kept no second rule beside it. Tell the user; only they can change that block."
+      return
+    }
+    inplace = UK == "none" && own == "" && (OEVERY[k] ? sc == "everywhere" : (sc == "path" && globs == OGLOBS[k]))
+  }
   failure = tolower(N[i, "learned"]) ~ /fail/
   if (failure) {
     failure = fail_noted(rule " | " why)
     if (!failure) return
     if (failure == 2) stp = ""
-    applies = fail_fill(failure, applies, stp, rule " | " why)
-    stp = FILL_STOP
+    # A rule that takes the place of a line of another file is written there, and a line there holds no stop, so
+    # the hook adds none of its own.
+    if (inplace) stp = ""
+    else {
+      applies = fail_fill(failure, applies, stp, rule " | " why)
+      stp = FILL_STOP
+    }
   }
   if (stp != "") {
     if (!stop_parse(stp)) {
@@ -409,27 +627,294 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
     return
   }
   applies = SCOPE_TEXT
+  note = SCOPE == "path" ? SCOPE_GLOBS : SCOPE_TEXT
+  gsub(/[()]/, "", note)
   until = until_file(until)
-  key = norm(rule)
+  key = rule_key(rule)
   TURN = TURN " " rule " " why
   NOTED++
+  from = from_field(who, when)
+  if (failure == 1) from = "failed command, " TODAY ", fix seen working"
+  else if (failure == 2) from = "failed command, " TODAY ", fix not verified"
+  if (inplace) {
+    rewrite_other(k, j, rule, why, from)
+    fail_mark(failure, OS[k] " line " j)
+    return
+  }
+  if (tk == "line" && !exc) {
+    # The rule needs an end or a stop, or holds elsewhere than that file: the old line goes, the lesson is filed.
+    ODEL[k, j] = 1
+    OCH[k] = 1
+    REMOVED = part(REMOVED, "removed " OS[k] " line " j " (replaced)")
+    tk = ""
+  }
+  tail = " | why: " why " | from: " from " | applies: " applies " | until: " until (stp != "" ? " | stop: " stp : "")
+  if (stp != "") STOPPED = 1
+  if (tk == "ids" && !exc) {
+    id = replace_ids(TIDS[i], f, rule, tail)
+    fail_mark(failure, "L" id)
+    if (ENVIRON["ONCE_REPEAT"] == "yes") said(id)
+    return
+  }
   if ((f, key) in SEEN) {
     id = SEEN[f, key]
     if (!arm(f, id, stp)) SAME = join(SAME, "L" id)
     said(id)
+    if (exc) exc_note(i, note, id)
     return
   }
-  from = from_field(who, when)
-  if (failure == 1) { from = "failed command, " TODAY ", fix seen working"; FAILSEEN = join(FAILSEEN, "L" next_id) }
-  else if (failure == 2) { from = "failed command, " TODAY ", fix not verified"; FAILNV = join(FAILNV, "L" next_id) }
-  line = "- [L" next_id "] " rule " | why: " why " | from: " from " | applies: " applies " | until: " until
-  if (stp != "") { line = line " | stop: " stp; STOPPED = 1 }
-  add_line(f, line, next_id)
-  KEPT[f] = join(KEPT[f], "L" next_id)
+  # The same rule in another of our files: that lesson is updated, and moves here under its id. Never for an
+  # exception, which leaves the wider rule where it is.
+  if (!exc && (id = seen_elsewhere(key))) {
+    id = replace_ids(" " id, f, rule, tail)
+    said(id)
+    if (exc) exc_note(i, note, id)
+    return
+  }
+  # Written already in another instruction file, and nothing to add to it: not kept twice.
+  if (tk == "" && stp == "" && until == "not set" && applies == "everywhere" && (key in OKEY)) {
+    ALREADY = join(ALREADY, OKEY[key])
+    return
+  }
+  id = next_id++
+  add_line(f, "- [L" id "] " rule tail, id)
+  KEPT[f] = join(KEPT[f], "L" id)
   KEPTRULE[f] = rule
   NKEPT[f]++
-  if (ENVIRON["ONCE_REPEAT"] == "yes") said(next_id)
-  next_id++
+  fail_mark(failure, "L" id)
+  if (ENVIRON["ONCE_REPEAT"] == "yes") said(id)
+  if (exc) exc_note(i, note, id)
+}
+
+# fail_mark(outcome, label): the receipt's note for a rule learned from a failed command.
+function fail_mark(outcome, label) {
+  if (outcome == 1) FAILSEEN = join(FAILSEEN, label)
+  else if (outcome == 2) FAILNV = join(FAILNV, label)
+}
+
+# seen_elsewhere(key): the id of a lesson in any of our files with the same rule, or 0.
+function seen_elsewhere(key,   n, i, f, j) {
+  n = our_files()
+  for (i = 1; i <= n; i++) {
+    f = FILES[i]
+    for (j = 1; j <= LN[f]; j++) if (ID[f, j] && !GONE[f, j] && rule_key(rule_of(L[f, j])) == key) return ID[f, j]
+  }
+  return 0
+}
+
+# replace_ids(ids, f, rule, tail): rewrites the lowest of the lessons " <id> <id>" as "- [L<id>] <rule><tail>", keeping
+# its exception notes, in file f: where it stands when it is in f already, else moved there. The others merge into
+# it: they go, and their notes are moved to it. Returns the id kept.
+function replace_ids(ids, f, rule, tail,   n, w, k, keep, id, ff, nn, line, moved) {
+  n = split(ids, w, " ")
+  keep = 0
+  for (k = 1; k <= n; k++) if (w[k] != "" && (keep == 0 || w[k] + 0 < keep)) keep = w[k] + 0
+  moved = 0
+  for (k = 1; k <= n; k++) {
+    if (w[k] == "") continue
+    id = w[k] + 0
+    if (!find_id(id)) continue
+    ff = FID_F
+    nn = FID_N
+    if (id != keep) {
+      kill(ff, nn)
+      MERGED = join(MERGED, "L" id)
+      MERGEDTO[id] = keep
+      ENDSET[id] = 1
+      print "forget\tL" id
+      continue
+    }
+    line = "- [L" keep "] " rule notes_of(rule_of(L[ff, nn])) tail
+    if (ff == f) {
+      delete SEEN[ff, rule_key(rule_of(L[ff, nn]))]
+      L[ff, nn] = line
+      CHANGED[ff] = 1
+      SEEN[ff, rule_key(rule)] = keep
+      NEWID[keep] = 1
+    } else {
+      kill(ff, nn)
+      add_line(f, line, keep)
+      moved = 1
+    }
+  }
+  REPLACED = join(REPLACED, "L" keep (moved ? " (moved to " shown_name(f) ")" : " in " shown_name(f)))
+  return keep
+}
+
+# rewrite_other(k, j, rule, why, from): line j of the k-th instruction file becomes the new rule, where it stands,
+# with its list marker and indent, then "(why: ...; from: ...)", then the exception notes it had.
+function rewrite_other(k, j, rule, why, from,   line, cr, pre, r, w) {
+  line = O[k, j]
+  cr = line ~ /\r$/
+  sub(/\r$/, "", line)
+  match(line, /^[ \t]*(([-*+]|[0-9]+[.)])[ \t]+)?/)
+  pre = substr(line, 1, RLENGTH)
+  r = rule
+  if (r !~ /[.!?]$/) r = r "."
+  w = why
+  sub(/[ .]+$/, "", w)
+  O[k, j] = pre r " (why: " w "; from: " from ")" notes_of(line) (cr ? "\r" : "")
+  OCH[k] = 1
+  OWRITTEN[k, j] = 1
+  REWROTE = part(REWROTE, "rewrote " OS[k] " line " j)
+}
+
+# exc_note(i, sc, id): the target of the i-th Noted: line, which still holds outside that scope, gains the note
+# "(except <sc>: L<id>)". A target that ended in this reply gets none: the exception is then an ordinary lesson.
+function exc_note(i, sc, id,   note, n, w, k, t, line, cr, p) {
+  note = "(except " sc ": L" id ")"
+  if (TK[i] == "line") {
+    k = TOK[i]
+    t = TOJ[i]
+    if (ODEL[k, t] || index(O[k, t], ": L" id ")")) return
+    if (PROT[k, t]) { protected_line(k, t); return }
+    line = O[k, t]
+    cr = line ~ /\r$/
+    sub(/\r$/, "", line)
+    sub(/[ \t]+$/, "", line)
+    O[k, t] = line " " note (cr ? "\r" : "")
+    OCH[k] = 1
+    OWRITTEN[k, t] = 1
+    EXCNOTE = part(EXCNOTE, "noted the exception L" id " on " OS[k] " line " t)
+    return
+  }
+  n = split(TIDS[i], w, " ")
+  for (k = 1; k <= n; k++) {
+    if (w[k] == "" || w[k] + 0 == id || !find_id(w[k] + 0)) continue
+    line = L[FID_F, FID_N]
+    if (index(line, ": L" id ")")) continue
+    p = index(line, " | why: ")
+    L[FID_F, FID_N] = p ? substr(line, 1, p - 1) " " note substr(line, p) : line " " note
+    CHANGED[FID_F] = 1
+    EXCNOTE = part(EXCNOTE, "noted the exception L" id " on L" (w[k] + 0))
+  }
+}
+
+# drop_notes(): the exception notes of the lessons that ended in this run come off every line that has them, outside
+# DO NOT EDIT blocks. The note of a lesson that merged into another names the one it merged into instead. A line of
+# another file that changed reaches Claude with its new text.
+function drop_notes(   id, n, i, f, j, k, nl, s) {
+  for (id in ENDSET) {
+    n = our_files()
+    for (i = 1; i <= n; i++) {
+      f = FILES[i]
+      for (j = 1; j <= LN[f]; j++) {
+        if (!ID[f, j] || GONE[f, j] || !index(L[f, j], ": L" id ")")) continue
+        nl = (id in MERGEDTO) ? move_note(L[f, j], id, MERGEDTO[id]) : drop_note(L[f, j], id)
+        if (nl != L[f, j]) { L[f, j] = nl; CHANGED[f] = 1; NOTEOFF = part(NOTEOFF, "L" id " from L" ID[f, j]) }
+      }
+    }
+    for (k = 1; k <= NO; k++) for (j = 1; j <= ON[k]; j++) {
+      if (ODEL[k, j] || PROT[k, j] || !index(O[k, j], ": L" id ")")) continue
+      nl = (id in MERGEDTO) ? move_note(O[k, j], id, MERGEDTO[id]) : drop_note(O[k, j], id)
+      if (nl == O[k, j]) continue
+      O[k, j] = nl
+      OCH[k] = 1
+      NOTEOFF = part(NOTEOFF, "L" id " from " OS[k] " line " j)
+      s = nl
+      sub(/^[ \t]+/, "", s)
+      sub(/[ \t\r]+$/, "", s)
+      READ[++NREAD] = OS[k] " line " j " now reads: " s
+    }
+  }
+}
+
+# move_note(s, from, to): s with the note for L<from> naming L<to>.
+function move_note(s, from, to,   out, m) {
+  out = ""
+  while (match(s, "\\(except [^()]*: L" from "\\)")) {
+    m = substr(s, RSTART, RLENGTH)
+    sub(": L" from "\\)$", ": L" to ")", m)
+    out = out substr(s, 1, RSTART - 1) m
+    s = substr(s, RSTART + RLENGTH)
+  }
+  return out s
+}
+
+# secrets(): the secret sweep. Every line of our files that the scrubber would change is written again, scrubbed
+# (save does it). A line of another instruction file is scrubbed strictly where it stands; inside a DO NOT EDIT block
+# it is left as it is, and its file and line are reported once a session, never the value.
+function secrets(   n, i, f, j, k, s, key) {
+  n = our_files()
+  for (i = 1; i <= n; i++) {
+    f = FILES[i]
+    for (j = 1; j <= LN[f]; j++) if (!GONE[f, j] && scrub(L[f, j]) != L[f, j]) {
+      CHANGED[f] = 1
+      REDACT = part(REDACT, shown_name(f) " line " j)
+    }
+  }
+  SCRUB_STRICT = 1
+  for (k = 1; k <= NO; k++) for (j = 1; j <= ON[k]; j++) {
+    if (ODEL[k, j]) continue
+    s = scrub(O[k, j])
+    if (s == O[k, j]) continue
+    if (PROT[k, j]) {
+      key = hash("secret " OS[k] " " j)
+      if ((key in LOSTSEEN) || (key in LOSTDONE)) continue
+      LOSTDONE[key] = 1
+      SECKEY[++NSECP] = key
+      SECPROT = part(SECPROT, OS[k] " line " j)
+      continue
+    }
+    O[k, j] = s
+    OCH[k] = 1
+    REDACT = part(REDACT, OS[k] " line " j)
+    sub(/^[ \t]+/, "", s)
+    sub(/[ \t\r]+$/, "", s)
+    READ[++NREAD] = OS[k] " line " j " now reads: " s
+  }
+  SCRUB_STRICT = 0
+}
+
+# lint(): duplicate rules (our lessons, and the text lines of the other instruction files outside DO NOT EDIT
+# blocks), rules of 200 characters or more, and once.md over 40 lessons. LINTS[1..NLINT] says what was found;
+# LINTNEW[i] is 1 when it comes from a line written in this run.
+function lint(   n, i, f, j, k, s, cnt, key) {
+  n = our_files()
+  cnt = 0
+  for (i = 1; i <= n; i++) {
+    f = FILES[i]
+    for (j = 1; j <= LN[f]; j++) {
+      if (!ID[f, j] || GONE[f, j]) continue
+      if (f == "once.md") cnt++
+      s = strip_notes(rule_of(L[f, j]))
+      if (length(s) >= 200) lint_add("L" ID[f, j] " has a rule of 200 characters or more", ID[f, j] in NEWID)
+      lint_key(norm(s), "L" ID[f, j], ID[f, j] in NEWID)
+    }
+  }
+  for (k = 1; k <= NO; k++) for (j = 1; j <= ON[k]; j++) {
+    if (!OTEXT[k, j] || ODEL[k, j] || PROT[k, j]) continue
+    s = other_rule(O[k, j])
+    if (words(s) >= 3) lint_key(norm(s), OS[k] ":" j, (k, j) in OWRITTEN)
+  }
+  for (key in DUPN) if (DUPN[key] > 1) lint_add(DUPL[key] " say the same thing", key in DUPNEW)
+  if (cnt > 40) {
+    lint_add(".claude/rules/once.md holds " cnt " lessons, over the cap of 40", ONCE_AT_LOAD <= 40)
+    OVERCAP = 1
+  }
+}
+
+function lint_key(key, label, new) {
+  if (key == "") return
+  DUPN[key]++
+  DUPL[key] = join(DUPL[key], label)
+  if (new) DUPNEW[key] = 1
+}
+
+function lint_add(text, new) {
+  LINTS[++NLINT] = text
+  LINTNEW[NLINT] = new
+}
+
+# lint_ask(all): what the lint found, for Claude: all of it, or only what this run made.
+function lint_ask(all,   i, t, n) {
+  t = ""
+  n = 0
+  for (i = 1; i <= NLINT; i++) if (all || LINTNEW[i]) { t = part(t, LINTS[i]); n++ }
+  if (n == 0) return ""
+  return "once found this in the instruction files: " t ". Settle it: end the extra one with Ended: <its id or file:line>," \
+    " merge lessons into one with a Noted: line and replaces: <their ids>, and shorten a long rule with replaces: its id" \
+    (OVERCAP ? "; merge overlapping lessons of once.md the same way" : "") "."
 }
 
 # arm(f, id, stp): the same rule came again. When it brings a stop the lesson lacks, or a different one, the lesson
@@ -588,10 +1073,13 @@ function names_cmd(text, cmd,   n, p, i, c, rest, at, ok) {
 }
 
 # fail_ask(): the message that keeps Claude going once after commands failed and did not succeed later this turn.
-function fail_ask(   m, k, many, seen) {
-  many = NFAIL > 1
+function fail_ask(   m, k, many, seen, n, c, first) {
+  n = first = 0
+  for (k = 1; k <= NFAIL; k++) if (FOPEN[k]) { n++; if (!first) first = k }
+  many = n > 1
   m = (many ? "Commands failed" : "A command failed") " this turn and did not succeed later: "
-  for (k = 1; k <= NFAIL && k <= 3; k++) m = m (k > 1 ? ", " : "") "`" short(FAILCMD[k]) "` (exit " FAILEXIT[k] ")"
+  c = 0
+  for (k = 1; k <= NFAIL; k++) if (FOPEN[k] && ++c <= 3) m = m (c > 1 ? ", " : "") "`" short(FAILCMD[k]) "` (exit " FAILEXIT[k] ")"
   m = m "."
   if (NOK) {
     seen = ""
@@ -599,13 +1087,49 @@ function fail_ask(   m, k, many, seen) {
     m = m " Seen to succeed after " (many ? "them" : "it") ": " seen "."
   } else m = m " No command was seen to succeed after " (many ? "them" : "it") "."
   m = m " If the failure taught you how this project really works, end your reply with: Noted: <what fails and why> |" \
-    " why: <the reason> | applies: task <keywords>; cmd " short(FAILCMD[1]) " | learned: failure. Name a working way only" \
-    " if it is among the commands seen to succeed, and then add | stop: check cmd " short(FAILCMD[1]) "." \
+    " why: <the reason> | applies: task <keywords>; cmd " short(FAILCMD[first]) " | learned: failure. Name a working way only" \
+    " if it is among the commands seen to succeed, and then add | stop: check cmd " short(FAILCMD[first]) "." \
     " If it was a one-off, say so in one line."
   return m
 }
 
 function short(c) { return length(c) > 120 ? substr(c, 1, 117) "..." : c }
+
+# fail_open(): marks FOPEN[k] for each command that failed this turn and that nothing written covers yet, and
+# returns how many are left. A lesson covers it when it was learned from a failed command and names the command, or
+# when its applies or its stop names the start of the command; a line of another instruction file covers it when
+# once wrote it from a failed command ("from: failed command") and it names the command. A line that only says to
+# run the command does not. FAILCOVER gets what covered the others.
+function fail_open(   k, n, i, f, j, c, w, open, hit, line) {
+  open = 0
+  for (k = 1; k <= NFAIL; k++) {
+    c = FAILCMD[k]
+    split(c, w, "; ")
+    hit = ""
+    n = our_files()
+    for (i = 1; i <= n && hit == ""; i++) {
+      f = FILES[i]
+      for (j = 1; j <= LN[f] && hit == ""; j++) {
+        if (!ID[f, j] || GONE[f, j]) continue
+        line = L[f, j]
+        if (covers(lesson_field(line, "from"), rule_of(line) " " lesson_field(line, "why"), lesson_field(line, "applies"),
+          lesson_field(line, "stop"), c, w[1])) hit = "L" ID[f, j]
+      }
+    }
+    for (i = 1; i <= NO && hit == ""; i++) for (j = 1; j <= ON[i] && hit == ""; j++)
+      if (!ODEL[i, j] && index(O[i, j], "from: failed command") && names_cmd(cmd_text(O[i, j]), c)) hit = OS[i] ":" j
+    if (hit == "") { FOPEN[k] = 1; open++ }
+    else FAILCOVER = join(FAILCOVER, hit)
+  }
+  return open
+}
+
+function covers(from, text, applies, stp, c, first,   a) {
+  if (index(from, "failed command") && names_cmd(cmd_text(text), c)) return 1
+  scope(applies)
+  for (a = 1; a <= SC_N; a++) if (SC_KIND[a] == "cmd" && cmd_starts(first, SC_ARG[a])) return 1
+  return stp != "" && stop_parse(stp) && STOP_KIND == "cmd" && cmd_starts(first, STOP_ARG)
+}
 
 # from_field(who, when): who said it and when, with the day it was noted when that differs. Without a who, the
 # person typing, named by git when git has a name. Never a git name for a decision the user reported.
@@ -653,15 +1177,13 @@ function file_ended(i,   t, ids, n, k, w, ref) {
 }
 
 function end_id(id,   f, n, hit) {
-  if (id in SWEPT) return
+  if ((id in SWEPT) || (id in CLAIMID)) return
   hit = 0
   for (f in LN) for (n = 1; n <= LN[f]; n++) if (ID[f, n] == id && !GONE[f, n]) {
-    GONE[f, n] = 1
-    CHANGED[f] = 1
+    kill(f, n)
     hit = 1
-    delete SEEN[f, norm(rule_of(L[f, n]))]
   }
-  if (hit) { ENDED = join(ENDED, "L" id); NENDED++; print "forget\tL" id }
+  if (hit) { ENDED = join(ENDED, "L" id); NENDED++; ENDSET[id] = 1; print "forget\tL" id }
   # A lesson that ended earlier this session, by its until or an Ended:, is ended already: Claude may only be
   # saying so after the notice.
   else if (!((id + 0) in PASTGONE))
@@ -685,7 +1207,7 @@ function end_at(ref,   f, ln, k, n, i) {
   }
   for (k = 1; k <= NO; k++) {
     if (OS[k] != f) continue
-    if (ln < 1 || ln > ON[k] || ODEL[k, ln] || O[k, ln] ~ /^[ \t\r]*$/)
+    if (ln < 1 || ln > ON[k] || ODEL[k, ln] || !OTEXT[k, ln])
       TELL = TELL " " f " has no line " ln " with text; check the line number, or quote five to eight words from the line instead."
     else end_line(k, ln)
     return
@@ -695,6 +1217,7 @@ function end_at(ref,   f, ln, k, n, i) {
 
 # end_line(k, j): deletes line j of the k-th instruction file, unless it sits in a DO NOT EDIT block.
 function end_line(k, j) {
+  if ((k, j) in CLAIMLINE) return
   if (PROT[k, j]) { protected_line(k, j); return }
   ODEL[k, j] = 1
   OCH[k] = 1
@@ -726,7 +1249,7 @@ function end_words(t,   q, nq, n, i, f, j, k, m, list, hk, hj, hid) {
     }
   }
   for (k = 1; k <= NO; k++) for (j = 1; j <= ON[k]; j++) {
-    if (ODEL[k, j] || !index(qnorm(O[k, j]), nq)) continue
+    if (ODEL[k, j] || !OTEXT[k, j] || !index(qnorm(O[k, j]), nq)) continue
     m++
     hk = k
     hj = j
@@ -817,20 +1340,29 @@ function kept(f) {
 
 # report(): the receipt for the user, and the message that keeps Claude going when something needs its answer. At
 # session start: notes for Claude to pass on, and a log line.
-function report(   r, msg, block, missing, i, all, lost) {
+function report(   r, msg, block, missing, i, all, lost, t, sec) {
   if (NLOST)
     lost = "These instructions name a path that is gone, and once can't tell where it went: " LOST ". If the instruction" \
       " still holds, write Noted: <the instruction with the right path> | why: <the reason> | applies: <where> | replaces: " \
       LOSTREF ". If it no longer applies, write Ended: " LOSTREF " | why: <what happened>." \
       (NLOST > 1 ? " Do the same for each one, with its own file:line or lesson id." : "")
+  if (SECPROT != "")
+    sec = SECPROT " holds what looks like a secret, inside a block marked DO NOT EDIT, so once left it as it is. Tell the" \
+      " user the file and line, never the value; only they can change that block."
+  for (i = 1; i <= NSECP; i++) print "lostseen\t" SECKEY[i]
   if (START) {
     for (i = 1; i <= NEND; i++) print "note\t" scrub(ENDNOTE[i] ", so that lesson no longer applies.")
     for (i = 1; i <= NREAD && i <= 10; i++) print "note\t" scrub(READ[i])
-    if (NREAD > 10) print "note\tand " (NREAD - 10) " more lines, each with its path repaired the same way."
+    if (NREAD > 10) print "note\tand " (NREAD - 10) " more lines, each changed the same way."
+    if (NOTEOFF != "") print "note\t" scrub("The exception notes of lessons that ended came off: " NOTEOFF ".")
+    if (REDACT != "") print "note\t" scrub("once removed what looked like a secret from " REDACT ".")
     if (lost != "") print "note\t" scrub(lost)
+    if (sec != "") print "note\t" scrub(sec)
+    if ((t = lint_ask(1)) != "") print "note\t" scrub(t)
     for (i = 1; i <= NLOST; i++) print "lostseen\t" LOSTKEY[i]
-    printf "log\tSessionStart: moved %s; ended by until %d; paths repaired %d; paths gone %d\n", (MOVED == "" ? "none" : MOVED),
-      NEND, NFIX, NLOST
+    printf "log\tSessionStart: moved %s; ended by until %d; paths repaired %d; paths gone %d; notes taken off %s; " \
+      "secrets removed %s; lint %d\n", (MOVED == "" ? "none" : MOVED), NEND, NFIX, NLOST, (NOTEOFF == "" ? "none" : NOTEOFF),
+      (REDACT == "" ? "none" : REDACT), NLINT
     return
   }
   r = kept("once.md")
@@ -838,23 +1370,35 @@ function report(   r, msg, block, missing, i, all, lost) {
   for (i = 1; i <= NPF; i++) { r = part(r, kept(PF[i])); all = join(all, KEPT[PF[i]]) }
   r = part(r, kept("moments.md"))
   all = join(all, KEPT["moments.md"])
+  if (REPLACED != "") r = part(r, "replaced " REPLACED)
+  if (MERGED != "") r = part(r, "merged " MERGED " into the lesson that replaced " (index(MERGED, ",") ? "them" : "it"))
+  if (REWROTE != "") r = part(r, REWROTE)
+  if (EXCNOTE != "") r = part(r, EXCNOTE)
   if (MOVED != "") r = part(r, "moved " MOVED)
   if (ARMED != "") r = part(r, "added a stop to " ARMED " (it refuses that action from now on)")
   if (SAME != "") r = part(r, "already kept as " SAME)
+  if (ALREADY != "") {
+    r = part(r, "kept nothing new: the rule is written already in " ALREADY)
+    print "notice\t" scrub("The rule you noted last is written already in " ALREADY ", so once did not keep it a second time.")
+  }
+  if (UNFOUND != "") r = part(r, "kept " UNFOUND " as a new lesson: the line it changes was not found, so check for an old line that says otherwise")
   if (ENDED != "") r = part(r, "ended " ENDED)
   for (i = 1; i <= NEND; i++) { r = part(r, ENDNOTE[i]); print "notice\t" scrub(ENDNOTE[i] ", so that lesson no longer applies.") }
+  if (NOTEOFF != "") r = part(r, "took off the exception note of " NOTEOFF)
   for (i = 1; i <= NFIX; i++) r = part(r, FIX[i])
   for (i = 1; i <= NREAD && i <= 10; i++) print "notice\t" scrub(READ[i])
-  if (NREAD > 10) print "notice\tand " (NREAD - 10) " more lines, each with its path repaired the same way."
+  if (NREAD > 10) print "notice\tand " (NREAD - 10) " more lines, each changed the same way."
   if (REMOVED != "") r = part(r, REMOVED)
   if (PROTNOTE != "") r = part(r, PROTNOTE)
+  if (REDACT != "") r = part(r, "removed a secret from " REDACT)
+  if (SECPROT != "") r = part(r, SECPROT " holds what looks like a secret in a DO NOT EDIT block; once left it")
   if (NLOST) r = part(r, "gone with no clear new home: " LOST)
-  if (NDROP) r = part(r, "left out " NDROP " lesson" (NDROP > 1 ? "s" : "") " (a secret value, no why, or a path it can't use)")
+  if (NDROP) r = part(r, "left out " NDROP " lesson" (NDROP > 1 ? "s" : "") " (a secret value, no why, a path it can't use, or a line it can't place)")
   if (FAILSEEN != "") r = part(r, "learned from a failed command, fix seen working: " FAILSEEN)
   if (FAILNV != "") r = part(r, "learned from a failed command, fix not verified: " FAILNV " (kept as a fact, with no stop)")
   if (FAILNOTE != "") r = part(r, "did not keep the lesson from a failed command: " FAILNOTE)
   msg = TELL
-  if (NFAIL && !LEARNED) msg = msg " " fail_ask()
+  if (NFAIL && !LEARNED && fail_open()) msg = msg " " fail_ask()
   missing = unnamed(ENVIRON["ONCE_NAMES"])
   if (missing != "")
     msg = msg " The user's last message held the value of " missing " from the project's .env files, and no lesson this turn names " \
@@ -863,6 +1407,8 @@ function report(   r, msg, block, missing, i, all, lost) {
     msg = msg " The user's last message may hold something to keep for later sessions. If it does, reply with only the Noted: line or lines of the once protocol. If it does not, reply with only: Nothing to keep."
   else if (ENVIRON["ONCE_REPEAT"] == "yes" && NOTED && !STOPPED)
     msg = msg " The user had to say this rule again because it was broken. If it forbids edits to some files or a command, write the same Noted: line again with a stop: stop: block path <glob> or stop: block cmd <start of command>. If it forbids neither, reply with only: Nothing to keep."
+  if ((t = lint_ask(0)) != "") msg = msg " " t
+  if (sec != "") msg = msg " " sec
   if (lost != "") msg = msg " " lost
   sub(/^ /, "", msg)
   block = (msg != "" && ENVIRON["ONCE_AGAIN"] != "true")
@@ -870,12 +1416,16 @@ function report(   r, msg, block, missing, i, all, lost) {
   else if (r != "") print "json\t{\"systemMessage\":" json_str(scrub("once " r)) "}"
   if (block) for (i = 1; i <= NLOST; i++) print "lostseen\t" LOSTKEY[i]
   printf "log\tStop: kept %s; moved %s; ended %s; ended by until %d; paths repaired %d; paths gone %d; lines removed %s; " \
+    "replaced %s; lines rewritten %s; exception notes %s; notes taken off %s; secrets removed %s; lint %d; " \
     "left out %d; already kept %s; stop added %s; said again %s; lasting flag %s; repeat flag %s; failures %d; " \
     "failure lesson %s; kept going %s\n",
     (all == "" ? "none" : all), (MOVED == "" ? "none" : MOVED), (ENDED == "" ? "none" : ENDED), NEND, NFIX, NLOST,
-    (REMOVED == "" ? "none" : REMOVED), NDROP, (SAME == "" ? "none" : SAME), (ARMED == "" ? "none" : ARMED),
+    (REMOVED == "" ? "none" : REMOVED), (REPLACED == "" ? "none" : REPLACED), (REWROTE == "" ? "none" : REWROTE),
+    (EXCNOTE == "" ? "none" : EXCNOTE), (NOTEOFF == "" ? "none" : NOTEOFF), (REDACT == "" ? "none" : REDACT), NLINT,
+    NDROP, (SAME == "" ? (ALREADY == "" ? "none" : ALREADY) : SAME), (ARMED == "" ? "none" : ARMED),
     (SAIDIDS == "" ? "none" : SAIDIDS), (ENVIRON["ONCE_LASTING"] == "yes" ? "yes" : "no"),
     (ENVIRON["ONCE_REPEAT"] == "yes" ? "yes" : "no"), NFAIL,
-    (FAILSEEN != "" ? "seen working " FAILSEEN : FAILNV != "" ? "not verified " FAILNV : FAILLOG != "" ? FAILLOG : "none"),
+    (FAILSEEN != "" ? "seen working " FAILSEEN : FAILNV != "" ? "not verified " FAILNV : FAILLOG != "" ? FAILLOG : \
+      FAILCOVER != "" ? "none, covered by " FAILCOVER : "none"),
     (block ? "yes" : "no")
 }

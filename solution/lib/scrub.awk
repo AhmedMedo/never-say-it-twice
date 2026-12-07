@@ -16,6 +16,10 @@
 #     value is not a plain lowercase word;
 #   - random-looking strings: 24 characters or more, with a part that mixes letters and digits.
 # After each call, SCRUB_HITS counts the removals and SCRUB_NAMES lists the .env names whose values went.
+# With SCRUB_STRICT set, it reads a line of a file the plugin does not own (CLAUDE.md, a rules file of the
+# project's), where a false hit would cut a word out of the user's own text: .env rule 3 is left out, so an
+# ordinary word that is also a plain-named value (development, localhost) stays, and an assignment whose name looks
+# secret loses its value only when that value has a digit or a symbol, or is long ("Auth: JWT" stays).
 
 BEGIN {
   SCRUB_MARK = "\001"
@@ -107,7 +111,7 @@ function scrub_env(s,   i, v, len, pos, at, start) {
     while ((at = index(substr(s, pos), v)) > 0) {
       start = pos + at - 1
       if (!(SS[i] && len >= 6) && !scrub_whole(s, start, len)) { pos = start + 1; continue }
-      if (SS[i] || scrub_credential(substr(s, 1, start - 1), SN[i]) || scrub_rule3(v)) {
+      if (SS[i] || scrub_credential(substr(s, 1, start - 1), SN[i]) || (!SCRUB_STRICT && scrub_rule3(v))) {
         s = substr(s, 1, start - 1) SCRUB_MARK substr(s, start + len)
         SCRUB_HITS++
         if (index(" " SCRUB_NAMES " ", " " SN[i] " ") == 0) SCRUB_NAMES = SCRUB_NAMES (SCRUB_NAMES == "" ? "" : " ") SN[i]
@@ -233,6 +237,7 @@ function scrub_assign(s,   out, m, name, isform, q, p, v, wrap) {
     } else if (match(s, /^[^ ,;)"'`]+/)) v = substr(s, 1, RLENGTH)
     else continue
     if (v == "" || index(v, SCRUB_MARK) || (isform && v ~ /^[a-z]+[.]?$/) || tolower(v) ~ /^(bearer|basic)$/) continue
+    if (SCRUB_STRICT && v !~ /[0-9]/ && v !~ /[^A-Za-z.-]/ && length(v) < 16) continue
     out = out (wrap ? q : "") SCRUB_MARK (wrap ? q : "")
     s = substr(s, length(v) + 2 * wrap + 1)
     SCRUB_HITS++

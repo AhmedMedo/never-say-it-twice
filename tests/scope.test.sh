@@ -191,7 +191,8 @@ is "no scoped lessons: nothing, exit 0" "0 " "$RC $OUT"
 project budget
 start
 long=$(awk 'BEGIN { for (i = 0; i < 40; i++) printf "word%d ", i }')
-stop "Noted: One $long | why: a b c | applies: path api/**\nNoted: Two $long | why: a b c | applies: path api/**\nNoted: Three $long | why: a b c | applies: path api/**\nNoted: Four $long | why: a b c | applies: path api/**\nNoted: Five $long | why: a b c | applies: path api/**\nNoted: Six $long | why: a b c | applies: path api/**"
+# Long whys, not long rules: a rule of 200 characters or more is not filed (step 6).
+stop "Noted: One rule | why: $long | applies: path api/**\nNoted: Two rule | why: $long | applies: path api/**\nNoted: Three rule | why: $long | applies: path api/**\nNoted: Four rule | why: $long | applies: path api/**\nNoted: Five rule | why: $long | applies: path api/**\nNoted: Six rule | why: $long | applies: path api/**"
 prompt 'Work in api/ please.'
 n=$(printf '%s\n' "$OUT" | grep -c '^- \[L')
 ok "fewer lessons than the six that match, at most five" test "$n" -lt 6

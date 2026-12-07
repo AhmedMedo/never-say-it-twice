@@ -10,7 +10,8 @@
 BEGIN {
   NL = split("from now on|always|never|agreed|decided|lets use|switched to|remember|by the way|until|no longer|" \
     "going forward|for the record|next time|keep in mind|make sure|dont ever|do not ever|from today|convention|" \
-    "policy|rule|rules|we use|is now|are now|instead of|stop using|prefer|dont use|do not use|avoid", LASTING, "|")
+    "policy|rule|rules|we use|is now|are now|instead of|stop using|prefer|dont use|do not use|avoid|we dropped|dropped|" \
+    "we replaced|replaced|switching to|switch to|moving to|its now|it is now|now uses|now use", LASTING, "|")
   NREP = split("again|told you|you keep|keep doing|how many times|said before|already said|already told|i said|" \
     "asked you|once more|still doing|keeps happening", REPEAT, "|")
   NHAP = split("is merged|are merged|was merged|were merged|got merged|been merged|we merged|i merged|has merged|" \

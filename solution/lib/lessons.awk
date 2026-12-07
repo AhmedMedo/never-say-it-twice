@@ -254,6 +254,54 @@ function rule_of(line,   p) {
   return p ? substr(line, 1, p - 1) : line
 }
 
+# An exception note, "(except api/**: L9)", marks a rule that still holds everywhere but in one folder, command or
+# kind of task, where lesson L9 says otherwise. On a lesson it ends the rule text, before " | why:", so the fields
+# after it read as before; on a line of another instruction file it ends the line.
+# notes_of(s): the notes in s, each with a space before it, in order. strip_notes(s): s without them.
+function notes_of(s,   out) {
+  out = ""
+  while (match(s, /\(except [^()]*: L[0-9]+\)/)) {
+    out = out " " substr(s, RSTART, RLENGTH)
+    s = substr(s, RSTART + RLENGTH)
+  }
+  return out
+}
+function strip_notes(s) {
+  gsub(/ ?\(except [^()]*: L[0-9]+\)/, "", s)
+  return s
+}
+
+# drop_note(s, id): s without the note for lesson L<id>.
+function drop_note(s, id) {
+  gsub(" ?\\(except [^()]*: L" id "\\)", "", s)
+  return s
+}
+
+# rule_key(rule): what two rules are compared by: no exception notes, no case, no punctuation or spacing.
+function rule_key(rule) { return norm(strip_notes(rule)) }
+
+# other_rule(line): the rule a line of another instruction file states: no list marker or indent, no exception
+# notes, and no "(why: ...; from: ...)" the plugin added when it wrote the line.
+function other_rule(line) {
+  sub(/\r$/, "", line)
+  line = strip_notes(line)
+  sub(/^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/, "", line)
+  sub(/^[ \t]+/, "", line)
+  sub(/ *\(why: [^()]*; from: [^()]*\) *$/, "", line)
+  return line
+}
+
+# cmd_starts(cmd, start): 1 when the words of the command begin with the words of start ("./" ignored).
+function cmd_starts(cmd, start,   a, b, n, k, i) {
+  n = split(start, b)
+  k = split(cmd, a)
+  if (n == 0 || k < n) return 0
+  sub(/^[.]\//, "", a[1])
+  sub(/^[.]\//, "", b[1])
+  for (i = 1; i <= n; i++) if (a[i] != b[i]) return 0
+  return 1
+}
+
 # stop_words(): fills STOP with the words that say nothing about a subject.
 function stop_words(   sw, i) {
   split("a an and or of to in on for with when any all this that these those is are be it its by from at as into " \

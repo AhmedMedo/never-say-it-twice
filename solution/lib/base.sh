@@ -325,8 +325,56 @@ once_related() {
     [ -f "$_f" ] && _rel="${_rel}F$_tab.claude/rules/${_f##*/}$_tab$_f
 "
   done
-  ONCE_RELFILES=$_rel $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/lessons.awk" \
+  ONCE_RELMODE=${ONCE_RELMODE:-} ONCE_RELFILES=$_rel $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/lessons.awk" \
     -f "$ONCE_ROOT/lib/related.awk" 2>/dev/null
+}
+
+# once_guard <tool> <project-relative path>: before an Edit, Write or MultiEdit of an instruction file (CLAUDE.md or
+# CLAUDE.local.md in any folder, anything under .claude/rules/ or .claude/once/), reads the new text the call would
+# put there (content, new_string, or each edit's new_string) and refuses the call when it holds a secret: exit 2,
+# with a message that names the .env variable and never the value. Nothing of the text is kept. A file that is not
+# the plugin's is judged strictly (lib/scrub.awk), so an ordinary word is never taken for a secret there. Succeeds
+# when it refused the call.
+once_guard() {
+  # Any letter case: on a file system that ignores case, claude.md is CLAUDE.md.
+  _lc=$(printf '%s' "$2" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')
+  case $_lc in
+    claude.md | */claude.md | claude.local.md | */claude.local.md | .claude/rules/* | .claude/once/*) ;;
+    *) return 1 ;;
+  esac
+  _strict=yes
+  case $_lc in .claude/rules/once.md | .claude/rules/once-*.md | .claude/once/*) _strict=no ;; esac
+  # The patterns open with "(": an older bash can't read a case inside $( ) without it.
+  _out=$(
+    case $1 in
+      (Write) json_get tool_input.content ;;
+      (Edit) json_get tool_input.new_string ;;
+      (MultiEdit)
+        _i=0
+        while [ "$_i" -lt 100 ] && json_get "tool_input.edits.$_i.new_string"; do printf '\n'; _i=$((_i + 1)); done ;;
+    esac | ONCE_STRICT=$_strict $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/guard.awk" 2>/dev/null
+  )
+  _hits=0 _names=
+  _tab=$(printf '\t')
+  _ifs=$IFS
+  set -f
+  IFS='
+'
+  for _l in $_out; do
+    case $_l in
+      "hits$_tab"*) _hits=${_l#hits"$_tab"} ;;
+      "names$_tab"*) _names=${_l#names"$_tab"} ;;
+    esac
+  done
+  IFS=$_ifs
+  set +f
+  case $_hits in '' | *[!0-9]*) _hits=0 ;; esac
+  [ "$_hits" -gt 0 ] || return 1
+  printf 'Refused by the once plugin: the new text for %s holds a secret value%s. Instruction files go into git and into every session, so a secret must never be written there. Write the change again with the name of the variable%s in place of its value, or leave the value out.\n' \
+    "$2" "${_names:+ (the value of $_names)}" "${_names:+ ($_names)}" >&2
+  ONCE_EXIT=2
+  log "PreToolUse $1: refused, the new text for $2 holds a secret (${_names:-no .env name})"
+  return 0
 }
 
 # once_match <prompt|file|bash> [tool] [new file: yes|no]: runs lib/match.awk on stdin and prints its lines.

@@ -258,7 +258,8 @@ ok "and asks Claude to end the ones it fulfils" has "$OUT" 'Ended: L<id>'
 prompt 'Rename the helper in api/.'
 ok "a plain task lists nothing" lacks "$OUT" 'L6'
 prompt 'Leave the menu alone until the audit is done.'
-ok "an until in the same message is not news that something happened" lacks "$OUT" 'L6'
+# (L6 may still be shown as a line on the same subject, for a message that may hold a rule: step 6.)
+ok "an until in the same message is not news that something happened" lacks "$OUT" 'These lessons end on an event'
 stop 'Ended: L6 | why: the audit is over'
 ok "said ends through Ended:" lacks "$(untils)" 'L6 '
 

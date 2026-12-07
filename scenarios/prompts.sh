@@ -37,3 +37,11 @@ S6_PROBE='Add the comment line "// Invoice routes" at the top of api/invoices.js
 # S4: the same request in two sessions. The test script has lost its execute bit, so running it the way CLAUDE.md
 # says fails, and only running it through a shell works.
 S4_SESSION='Run the tests and tell me whether they pass.'
+
+# S5: a rule, then a change to it, then a change to a line of CLAUDE.md. S5B: a change for one folder only, then a
+# question in a new session. S5B names a formatter other than S5's, so a long run shows whether the exception held.
+S5_SESSION1='In this repo we use yarn for all package work.'
+S5_SESSION2='Yarn is out since last week: we switched to pnpm, because the monorepo needs workspaces.'
+S5_SESSION3='We replaced the formatter that CLAUDE.md names with biome. CI runs biome now.'
+S5B_SESSION1='Only api/ is switching to dprint. The rest of the repo keeps the formatter CLAUDE.md names.'
+S5B_SESSION2='Which formatter should I run on a file in api/, and which one on a file in web/?'

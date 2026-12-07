@@ -6,7 +6,7 @@
 
 ONCE_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd) || exit 0
 for _f in base.sh selfcheck.sh endings.sh json.awk scrub.awk lessons.awk stop.awk match.awk flags.awk stops.awk \
-  related.awk until.awk stale.awk fail.awk; do
+  related.awk until.awk stale.awk fail.awk guard.awk; do
   if [ ! -r "$ONCE_ROOT/lib/$_f" ]; then
     [ "${1:-}" = doctor ] || cat >/dev/null 2>&1
     exit 0
@@ -118,8 +118,8 @@ prompt_submit() {
   fi
   once_take "$(printf '%s\n' "$_prompt" | once_match prompt)"
   _rellog=
-  if [ "$_repeat" = yes ]; then
-    _rel=$(printf '%s\n' "$_prompt" | once_related)
+  if [ "$_repeat" = yes ] || [ "$_lasting" = yes ]; then
+    _rel=$(printf '%s\n' "$_prompt" | ONCE_RELMODE=$([ "$_repeat" = yes ] && echo repeat || echo lasting) once_related)
     _tab=$(printf '\t')
     _ifs=$IFS
     set -f
@@ -158,6 +158,10 @@ prompt_submit() {
     [ -n "$_related" ] && printf '%s' "$_related"
   elif [ "$_lasting" = yes ]; then
     printf '%s\n' "The user's message may hold something to keep for later sessions. If it does, end your reply with the Noted: line or lines of the once protocol. If it holds nothing lasting, end your reply with the words: Nothing to keep."
+    if [ -n "$_related" ]; then
+      printf '%s' "$_related"
+      printf '%s\n' "If what the user says changes one of these, the new rule takes its place: add replaces: with its id or its file:line, so once rewrites that line instead of keeping two. If it only changes one folder, command or kind of task and the old rule still holds everywhere else, add except: with the same reference instead."
+    fi
   fi
   [ -n "$_names" ] && printf '%s\n' "The user's message holds the value of $_names from the project's .env files. Never write that value. If it is worth keeping, end your reply with a Noted: line that names $_names instead of the value; if not, end it with the words: Nothing to keep."
   [ -n "$ONCE_TEXT" ] && printf '%s' "$ONCE_TEXT"
@@ -186,6 +190,7 @@ pre_tool() {
       _mode=file ;;
     *) return 0 ;;
   esac
+  case $_tool in Edit | Write | MultiEdit) once_guard "$_tool" "$_subj" && return 0 ;; esac
   once_path_files
   if [ -z "$ONCE_FILES" ] && [ ! -f "$ONCE_MOMENTS" ] && [ ! -f "$ONCE_RULES" ]; then
     log "PreToolUse $_tool: no stop; no lesson files"
