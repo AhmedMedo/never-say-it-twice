@@ -52,12 +52,14 @@ once_shell_kind() {
   fi
 }
 
-# once_claude_writable: true when .claude/ and .claude/once/ exist as folders that can be written, or can be made.
+# once_claude_writable: true when .claude/ and .claude/once/ exist as folders that can be written, or can be made,
+# and neither they nor .claude/rules/ lead outside the project through a link.
 once_claude_writable() {
   [ -d "$ONCE_PROJECT" ] || return 1
+  if [ -d "$ONCE_PROJECT/.claude/rules" ]; then once_inside "$ONCE_PROJECT/.claude/rules/x" || return 1; fi
   for _d in "$ONCE_PROJECT/.claude" "$ONCE_DIR"; do
     if [ -e "$_d" ] || [ -h "$_d" ]; then
-      [ -d "$_d" ] && [ -w "$_d" ] || return 1
+      [ -d "$_d" ] && [ -w "$_d" ] && once_inside "$_d/x" || return 1
     else
       [ -w "$(dirname -- "$_d")" ]
       return
@@ -97,7 +99,7 @@ once_selfcheck() {
   case $ONCE_SYSTEM in '' | *[!A-Za-z0-9_-]*) ONCE_SYSTEM=unknown ;; esac
   ONCE_SHELL=$(once_shell_kind)
   if ! once_pick_awk; then ONCE_WHY="no awk on this machine reads JSON correctly"; return 0; fi
-  if ! once_claude_writable; then ONCE_WHY="the project's .claude folder can't be written"; return 0; fi
+  if ! once_claude_writable; then ONCE_WHY="the project's .claude folder can't be written, or leads outside the project"; return 0; fi
   if once_git_ok; then ONCE_GIT=yes; else ONCE_OFF=git-history; fi
   if ONCE_SCRATCH_DIR=$(once_temp_base); then
     ONCE_SCRATCH=temp

@@ -144,6 +144,8 @@ once_others() {
 '
   for _n in $_list; do
     case $_n in *"$_tab"* | *'\'*) continue ;; esac
+    # A file that links outside the project is not the project's to change: it is left out altogether.
+    once_inside "$ONCE_PROJECT/$_n" || continue
     _e=
     [ -s "$ONCE_PROJECT/$_n" ] && [ -n "$(tail -c 1 "$ONCE_PROJECT/$_n" 2>/dev/null)" ] && _e="${_tab}noeol"
     ONCE_OTHERS="$ONCE_OTHERS$_n$_tab$ONCE_PROJECT/$_n$_e
@@ -243,18 +245,50 @@ once_home() {
   printf '%s\n' "$_h"
 }
 
-# once_rewrite <file>: replaces a file that is not the plugin's with stdin. A link is written through, so it stays
-# a link; a plain file is written beside itself with its mode kept, then renamed over the old one.
+# once_inside <path>: true when the path, followed through every link on the way, stays inside the project. A link
+# that can't be read counts as leading outside. Its variables start with _in, since a caller's _d or _n must stay.
+once_inside() {
+  _inroot=$(CDPATH='' cd -P -- "$ONCE_PROJECT" 2>/dev/null && pwd -P) || return 1
+  _inp=$1
+  _ink=0
+  while [ -h "$_inp" ]; do
+    _ink=$((_ink + 1))
+    [ "$_ink" -le 20 ] || return 1
+    _inl=$(readlink "$_inp" 2>/dev/null) && [ -n "$_inl" ] || return 1
+    case $_inl in /*) _inp=$_inl ;; *) _inp=$(dirname -- "$_inp")/$_inl ;; esac
+  done
+  _indir=$(CDPATH='' cd -P -- "$(dirname -- "$_inp")" 2>/dev/null && pwd -P) || return 1
+  case $_indir/ in "$_inroot"/*) return 0 ;; esac
+  return 1
+}
+
+# once_mode <file>: prints the file's permission bits in octal (stat differs between GNU and BSD); fails when it
+# can't tell.
+once_mode() {
+  _inm=$(stat -c %a "$1" 2>/dev/null) || _inm=$(stat -f %Lp "$1" 2>/dev/null) || return 1
+  case $_inm in '' | *[!0-7]*) return 1 ;; esac
+  printf '%s\n' "$_inm"
+}
+
+# once_rewrite <file>: replaces a file that is not the plugin's with stdin. A file that is, or sits behind, a link
+# leading outside the project is never written. A link inside the project is written through, so it stays a link;
+# a plain file gets a new sibling holding only the new text, with the old file's mode, renamed over it. The old
+# text is never copied anywhere.
 once_rewrite() {
+  once_inside "$1" || { log "a rewrite was skipped: the file leads outside the project"; return 1; }
   if [ -h "$1" ]; then
     _t="$ONCE_DIR/.rewrite.$$"
-    cat >"$_t" && cat "$_t" >"$1"
+    (umask 077 && cat >"$_t") && cat "$_t" >"$1"
     _r=$?
     rm -f "$_t"
     return "$_r"
   fi
   _t="$1.tmp.$$"
-  if cp -p "$1" "$_t" 2>/dev/null && cat >"$_t" && mv -f "$_t" "$1"; then return 0; fi
+  if _m=$(once_mode "$1"); then
+    (umask 077 && : >"$_t") 2>/dev/null && cat >"$_t" && chmod "$_m" "$_t" && mv -f "$_t" "$1" && return 0
+  else
+    cat >"$_t" && mv -f "$_t" "$1" && return 0
+  fi
   rm -f "$_t"
   return 1
 }

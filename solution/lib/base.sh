@@ -175,8 +175,8 @@ once_file() {
       "next$_tab"*) case ${_l#next"$_tab"} in '' | *[!0-9]*) ;; *) once_state_set next "${_l#next"$_tab"}" ;; esac ;;
       "write$_tab"*)
         _n=${_l#write"$_tab"}
-        _d=$(once_dest "$_n") && [ -s "$_nd/$_n" ] && mkdir -p "${_d%/*}" && mv -f "$_nd/$_n" "$_d" ;;
-      "remove$_tab"*) _d=$(once_dest "${_l#remove"$_tab"}") && rm -f "$_d" ;;
+        _d=$(once_dest "$_n") && [ -s "$_nd/$_n" ] && mkdir -p "${_d%/*}" && once_inside "$_d" && mv -f "$_nd/$_n" "$_d" ;;
+      "remove$_tab"*) _d=$(once_dest "${_l#remove"$_tab"}") && once_inside "$_d" && rm -f "$_d" ;;
       "other$_tab"*)
         _k=${_l#other"$_tab"}
         _n=${_k#*"$_tab"}

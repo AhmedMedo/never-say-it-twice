@@ -416,4 +416,70 @@ is "lines outside the blocks are repaired, lines inside are not" "$(printf '%s\n
   '<!-- DO NOT EDIT -->' '- scripts/test.sh stays.' '<!-- DO NOT EDIT -->' '- Between blocks: tools/test.sh.' \
   '<!-- DO NOT EDIT: written by a tool -->' '- scripts/test.sh in the tail.')" "$(cat "$P/CLAUDE.md")"
 
+
+# Never write through a link that leads outside the project: a CLAUDE.md that links to a team file elsewhere is left
+# alone, and the file it points at is not changed.
+project linkout
+mkdir -p "$T/shared"
+printf '# Team\n- Run `scripts/test.sh`.\n' >"$T/shared/team.md"
+cp "$T/shared/team.md" "$T/team.before"
+ln -s "$T/shared/team.md" "$P/CLAUDE.md"
+put scripts/test.sh 'x'
+commit first
+move scripts/test.sh tools/test.sh
+commit move
+start
+ok "a CLAUDE.md that links outside the project stays a link" test -h "$P/CLAUDE.md"
+ok "and the file outside is not changed" cmp -s "$T/team.before" "$T/shared/team.md"
+# A .claude/rules folder that links outside: once is off, and writes nothing there.
+project rulesout
+mkdir -p "$T/shared-rules" "$P/.claude"
+ln -s "$T/shared-rules" "$P/.claude/rules"
+start
+ok "a .claude/rules folder that links outside: once says it is off" has "$OUT" "leads outside the project"
+stop 'Done.\n\nNoted: Keep the api small | why: the team reviews every endpoint | applies: everywhere'
+is "and nothing is written in the folder outside" "" "$(ls -A "$T/shared-rules")"
+
+# A lesson file is deleted only when nothing but the plugin's own lines is left in it. An existing once.md with lines
+# a person wrote keeps them, and its DO NOT EDIT block, when its last lesson ends.
+project human
+put .claude/rules/once.md '# Team notes' '' 'Ask Priya before touching billing.' '<!-- DO NOT EDIT -->' \
+  'Release on Tuesdays only.' '<!-- DO NOT EDIT -->' '' \
+  '- [L1] Use pnpm for builds | why: the monorepo needs workspaces | from: the user, 2026-12-01 | applies: everywhere | until: not set'
+start
+stop 'Ended: L1 | why: the team moved to bun'
+is "the lines a person wrote and the block stay; the lesson goes" "$(printf '%s\n' '# Team notes' '' \
+  'Ask Priya before touching billing.' '<!-- DO NOT EDIT -->' 'Release on Tuesdays only.' '<!-- DO NOT EDIT -->' '')" \
+  "$(cat "$R/once.md" 2>/dev/null)"
+project ownonly
+start
+stop 'Done.\n\nNoted: Use pnpm for builds | why: the monorepo needs workspaces | applies: everywhere'
+ok "a file of the plugin's own lines is written" test -f "$R/once.md"
+stop 'Ended: L1 | why: the team moved to bun'
+ok "and deleted when its last lesson ends" test ! -e "$R/once.md"
+stop 'Done.\n\nNoted: Format api code with dprint | why: the api team chose it | applies: path api/**'
+ok "the same for a path file with its frontmatter" test -f "$R/once-api.md"
+stop 'Ended: L2 | why: the api team went back'
+ok "deleted when its last lesson ends" test ! -e "$R/once-api.md"
+
+# A rewrite never copies the old text anywhere first: a cp on PATH that records its calls sees none, and the file
+# keeps its mode.
+project nocopy
+put scripts/test.sh 'x'
+put CLAUDE.md '- Run `scripts/test.sh`.'
+chmod 640 "$P/CLAUDE.md"
+commit first
+move scripts/test.sh tools/test.sh
+commit move
+mkdir -p "$T/stub"
+printf '#!/bin/sh\necho "cp $*" >>"%s"\nexit 1\n' "$T/cp.calls" >"$T/stub/cp"
+chmod +x "$T/stub/cp"
+_path=$PATH
+PATH=$T/stub:$PATH
+start
+PATH=$_path
+is "the rewrite went through" '- Run `tools/test.sh`.' "$(cat "$P/CLAUDE.md")"
+is "the file keeps its mode" -rw-r----- "$(ls -l "$P/CLAUDE.md" | cut -c1-10)"
+ok "and cp was never run" test ! -s "$T/cp.calls"
+
 finish

@@ -174,8 +174,9 @@ function load_all(   n, names, i) {
   load("moments.md", ENVIRON["ONCE_DIR"] "/moments.md")
 }
 
-# load(f, path): reads a lesson file into L[f, 1..LN[f]]; notes each lesson's id and its rule, normalised.
-function load(f, path,   line, n, id) {
+# load(f, path): reads a lesson file into L[f, 1..LN[f]]; notes each lesson's id and its rule, normalised, the
+# lines of its DO NOT EDIT blocks (PROT) and where its frontmatter ends (FMEND).
+function load(f, path,   line, n, id, t) {
   n = 0
   if (path != "")
     while ((getline line < path) > 0) {
@@ -187,8 +188,13 @@ function load(f, path,   line, n, id) {
         SEEN[f, rule_key(rule_of(line))] = id
         if (f == "once.md") ONCE_AT_LOAD++
       }
+      t = line
+      sub(/\r$/, "", t)
+      if (t == "---" && n > 1 && FMEND[f] == "" && FMOPEN[f]) FMEND[f] = n
+      if (t == "---" && n == 1) FMOPEN[f] = 1
     }
   if (path != "") close(path)
+  protect(L, f, n)
   LN[f] = n
   NEWF[f] = n == 0
   CHANGED[f] = 0
@@ -846,6 +852,14 @@ function secrets(   n, i, f, j, k, s, key, pre, r) {
   for (i = 1; i <= n; i++) {
     f = FILES[i]
     for (j = 1; j <= LN[f]; j++) if (!GONE[f, j] && scrub(L[f, j]) != L[f, j]) {
+      if (PROT[f, j]) {
+        key = hash("secret " shown_name(f) " " j)
+        if ((key in LOSTSEEN) || (key in LOSTDONE)) continue
+        LOSTDONE[key] = 1
+        SECKEY[++NSECP] = key
+        SECPROT = part(SECPROT, shown_name(f) " line " j)
+        continue
+      }
       CHANGED[f] = 1
       REDACT = part(REDACT, shown_name(f) " line " j)
     }
@@ -1283,21 +1297,40 @@ function straight(s,   c, i, p) {
   return s
 }
 
-# save(f): writes the new version of a changed file into ONCE_NEW, scrubbed line by line. A new file gets its
-# heading first; a path file gets its paths: frontmatter.
-function save(f,   path, n, lessons) {
+# save(f): writes the new version of a changed file into ONCE_NEW, scrubbed line by line, except a line in a DO NOT
+# EDIT block, which is written as it was. A new file gets its heading first; a path file gets its paths:
+# frontmatter. A file is deleted only when nothing is left in it but the plugin's own lines (its heading, its
+# frontmatter, blank lines): a line a person wrote there keeps the file, without its lessons.
+function save(f,   path, n, lessons, human) {
   if (!CHANGED[f] || ENVIRON["ONCE_NEW"] == "") return
-  lessons = 0
-  for (n = 1; n <= LN[f]; n++) if (!GONE[f, n] && ID[f, n]) lessons++
-  if (lessons == 0) {
+  lessons = human = 0
+  for (n = 1; n <= LN[f]; n++) {
+    if (GONE[f, n]) continue
+    if (ID[f, n]) lessons++
+    else if (!own_line(f, n)) human++
+  }
+  if (lessons == 0 && (human == 0 || NEWF[f])) {
     if (!NEWF[f]) print "remove\t" f
     return
   }
   path = ENVIRON["ONCE_NEW"] "/" f
   if (NEWF[f]) header(f, path)
-  for (n = 1; n <= LN[f]; n++) if (!GONE[f, n]) print scrub(L[f, n]) > path
+  for (n = 1; n <= LN[f]; n++) if (!GONE[f, n]) print (PROT[f, n] ? L[f, n] : scrub(L[f, n])) > path
   close(path)
   print "write\t" f
+}
+
+# own_line(f, n): 1 when line n of our file f is one the plugin writes there besides lessons: a blank line, the
+# heading and its note, or the paths: frontmatter of a path file. A line in a DO NOT EDIT block is never ours.
+function own_line(f, n,   line) {
+  if (PROT[f, n]) return 0
+  line = L[f, n]
+  sub(/\r$/, "", line)
+  if (line ~ /^[ \t]*$/ || index(line, "Kept by the once plugin") == 1) return 1
+  if (f == "once.md") return line == "# Lessons for this project"
+  if (f == "moments.md") return line == "# Lessons for one command, folder or kind of task"
+  if (index(line, "# Lessons for ") == 1) return 1
+  return FMEND[f] && n <= FMEND[f] && (line == "---" || line ~ /^paths *:/ || line ~ /^ *- /)
 }
 
 function header(f, path,   n, g, i) {
