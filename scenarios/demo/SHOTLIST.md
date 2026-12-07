@@ -32,13 +32,17 @@ clear
 - Close the editor or open a demo file in it: Claude Code's prompt line shows the file the editor has open.
 - If Claude Code asks whether to trust the folder, choose "Yes, I trust this folder".
 - The plugin's notices ("Stop says: once kept ...") come up under Claude's reply. Leave them on screen a moment.
+- The five beats add up to about 2:45, which leaves 15 seconds under the three-minute limit. The rehearsal spent
+  about 2½ minutes waiting on Claude alone, so cut the waits and any command typed twice. Before uploading, check
+  the length the video player shows, and go through the cut frame by frame for a prompt, host or user name, the
+  editor's title bar, browser tabs and notifications.
 
-## Beat 1: remember, end, block (about a minute)
+## Beat 1: remember, end, block (about 55 seconds)
 
 Label, typed:
 
 ```sh
-# 1/5 Remember what was agreed, end it when its condition is met, refuse the edit meanwhile. No tool call is allowed: only the plugin writes.
+# 1/5 Remember what was agreed, end it when its condition is met, refuse the edit meanwhile. No edit or command approval. The hook saves the lesson.
 ```
 
 1. `once`, then type:
@@ -73,7 +77,7 @@ Label, typed:
    `ls .claude/rules` (no `once-public.md`) and `git diff public/pricing.html`.
 4. *Off camera:* `git add -A && git commit -qm "Fix the pricing typo"`.
 
-## Beat 2: only where it belongs (about 35 seconds)
+## Beat 2: only where it belongs (about 30 seconds)
 
 ```sh
 # 2/5 A rule only where it belongs: said once for api/, it comes up in api/ and stays out of web/.
@@ -137,7 +141,7 @@ Label, typed:
    comment lines.
 4. *Off camera:* `git add -A && git commit -q --allow-empty -m "Second test run"`.
 
-## Beat 4: keep the instructions clean (about 25 seconds)
+## Beat 4: keep the instructions clean (about 20 seconds)
 
 *Off camera:* `settings refused`.
 
@@ -180,7 +184,9 @@ paste.
    ```
 
    Claude keeps the variable's name, not the value; the notice says once kept L4. `/exit`, then:
-   `grep -rlF "$(sed -n 's/^LINK_PREVIEW_KEY=//p' .env)" CLAUDE.md .claude/ || echo "the key is in no file once keeps"`.
+   `v=$(sed -n 's/^LINK_PREVIEW_KEY=//p' .env); [ -n "$v" ] && [ -r CLAUDE.md ] && [ -d .claude ] && { grep -rlF -- "$v" CLAUDE.md .claude/; case $? in 1) echo "the key's value is in neither CLAUDE.md nor .claude/" ;; 0) echo "FOUND: the key's value is in the files above" ;; *) echo "grep could not read CLAUDE.md or .claude/" ;; esac; } || echo "not checked: no key in .env, or nothing to read"; grep -rhF LINK_PREVIEW_KEY .claude/`.
+   Only grep's "nothing found" counts as clean, never an error. The last part shows the saved lesson, which names
+   the variable.
 2. On camera:
    `git add -A && git commit -qm "Share what once learned" && rm -rf /tmp/once-demo-teammate && git clone -q /tmp/once-demo-take /tmp/once-demo-teammate && cd /tmp/once-demo-teammate`.
    Label: `# A teammate's checkout, Claude Code without the plugin:`. Start it with:

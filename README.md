@@ -12,23 +12,25 @@ Demo video (3 minutes): VIDEO_LINK
 1. **It keeps lessons in a session where every permission prompt is refused.** Claude only writes a line of text at
    the end of its reply, and a hook writes the file. Nothing waits on an approval. The capture counts below were all
    measured in sessions whose settings grant no permission, so every tool call that needs approval is refused.
-2. **The filing is the same every time.** Claude decides what a remark means. From its `Noted:` line on, plain code
-   files, scopes, ends and enforces the lesson: the same line, on the same lesson files, is filed the same way on
-   every try. There is no extra model call: when the plugin needs Claude's answer, it keeps the same session going
+2. **The filing is plain code.** Claude decides what a remark means. From its `Noted:` line on, plain code
+   files, scopes, ends and enforces the lesson: given the same reply, the same files, the same day, the same git
+   facts and the same record of the turn's commands, it files it the same way every time. There is no extra model call: when the plugin needs Claude's answer, it keeps the same session going
    for one more turn. Capture itself still depends on Claude, so it is measured below, not promised.
 3. **Nothing to install, nothing sent anywhere.** `sh`, `awk`, and git when the project has it. No library, no
-   runtime, no model call, no network call. The unit tests run on macOS, Ubuntu and Alpine, under every shell and
-   awk found there.
-4. **Every lesson explains itself.** Each line carries the reason, who said it and when. When a lesson refuses an
+   extra runtime, no model call, no network call. The unit tests run on macOS, Ubuntu and Alpine, once for each
+   pair of shell and awk the test runner finds there.
+4. **Every lesson explains itself.** Each line carries the reason, who it is recorded as coming from, and when. When a lesson refuses an
    edit, the refusal shows all of that, so you can see which rule fired and lift it if it is wrong.
 
 ## 1. What it does
 
 1. You say something that should last, Claude ends its reply with a `Noted:` line, and a hook files it as a lesson.
 2. A lesson for the whole project goes where Claude Code loads it every session; one for a folder, where Claude Code loads it only there.
-3. A lesson for a command or a kind of task is shown by a hook when that comes up, not at session start.
+3. A lesson for a command or a kind of task is shown by a hook when that comes up, not at session start (at most
+   five scoped lessons for one prompt or tool call).
 4. A lesson ends on its own condition (a date, a file, a merged branch, an event), and a path that moved is repaired.
-5. A lesson can refuse an edit or a command; a failed command teaches one; a changed rule replaces its old line; no secret is kept.
+5. A lesson can refuse an edit or a command; a failed command teaches one; a changed rule replaces its old line; no
+   value of the project's `.env` files is kept (see the limits for what that covers).
 
 ## 2. Install, and what it needs
 
@@ -54,8 +56,8 @@ name of the system. Then it decides:
 
 | What it finds | What it does |
 |---|---|
-| no awk reads its three JSON test cases correctly | off for this session: Claude is asked to tell you once why, and nothing is written |
-| the project's `.claude/` folder can't be written | the same |
+| no awk reads its three JSON test cases correctly | off for this session: Claude is asked to tell you once why, and no lesson is written (a set `ONCE_DEBUG` still gets one line) |
+| the project's `.claude/` folder can't be written, or it, `.claude/once/` or `.claude/rules/` is a link that leads outside the project | the same |
 | no scratch folder can be written anywhere | the same |
 | git is missing, or the project is not a git work tree | on, but a moved path is not repaired, a `merged` condition is kept as `said` (it ends when you say the merge happened), and a lesson with no named speaker says "the user"; Claude is asked to tell you this once |
 | the system temp folder can't be used | scratch goes to `.claude/once/tmp/`, which is git-ignored |
@@ -76,17 +78,21 @@ and Alpine, each running the unit tests once per shell and awk pair it finds.
 - **No extra model call.** When the plugin needs Claude's answer (a remark with no `Noted:` line, a failed command
   with no lesson, a duplicate to settle), it does not call a model: its turn-end hook keeps the same session going
   for one more turn, once.
-- **No library, no server, no runtime.** Every script it runs is in `solution/`.
+- **No library, no server, no extra runtime.** Every script it runs is in `solution/`.
 - **No tool call has to be approved.** Claude writes plain text and the hook writes the lesson file, so a lesson is
   kept even when every permission prompt is turned down.
 - **The scenario scripts are a different matter.** The scripts in `scenarios/` test the plugin by starting real
   Claude Code sessions (`claude -p`, started the way `try-plugin` starts it), and those sessions do reach Anthropic's API, on the
   account of whoever runs them. They are not installed with the plugin. The unit tests in `tests/` start no Claude
   session and make no network call.
+- **Around the plugin, not in it.** Installing it from the marketplace downloads this repository from GitHub (that
+  is Claude Code's doing), and the badge above is an image served by GitHub. The CI workflow in
+  `.github/workflows/tests.yml` runs on GitHub's machines: it checks out the repository, pulls the `alpine:3.20`
+  image, and installs shells, awks and git with Homebrew, apt and apk before it runs the unit tests.
 
 ## 4. What it writes, and where
 
-Everything it keeps is plain text inside the project.
+The shared project memory it keeps is plain text inside the project.
 
 | File | Holds | How it reaches Claude | Commit it |
 |---|---|---|---|
@@ -97,10 +103,16 @@ Everything it keeps is plain text inside the project.
 | `.claude/once/.gitignore` | keeps `state`, scratch and the lock out of commits | not shown | yes |
 
 It also changes lines in the project's own instruction files, `CLAUDE.md`, `.claude/CLAUDE.md` and the other files
-in `.claude/rules/`: a path that moved, a line that a new rule replaces, a line that ended, an `(except ...)` note
-when a narrower rule is added, and a secret taken out. A replaced line is rewritten where it stands, with its why
-and from, when the new rule is plain; when the new rule has an end, a stop or a narrower scope, the old line goes
-and the rule is filed as a lesson. A block between `<!-- DO NOT EDIT -->` markers is never changed.
+in `.claude/rules/` (not a package's own `api/CLAUDE.md`): a path that moved, a line that a new rule replaces, a
+line that ended, an `(except ...)` note when a narrower rule is added, and a secret taken out. A replaced line is
+rewritten where it stands, with its why and from, when the new rule is plain and holds where that file does; when
+the new rule has an end or a stop, or holds somewhere else, the old line goes and the rule is filed as a lesson. A
+rule for one folder against a line that holds everywhere is an exception, not a replacement: the line stays and
+gets the note (S5b: Prettier stays for the repo, `(except api/**: L1)`, dprint for `api/`). A block between
+`<!-- DO NOT EDIT -->` markers is never changed. A file that is a link leading outside the project is never
+written, and a rewrite never copies the old text into a temp file first: the new text goes into an empty file
+beside the old one, which then takes its place. A lesson file is deleted only when nothing but the plugin's own
+lines is left in it; a line a person wrote there keeps the file.
 
 Outside the project it uses one private scratch folder per session under the system temp folder
 (`$TMPDIR/once-<uid>/`, readable only by you). It holds the turn's flags, the ids of lessons already shown and the
@@ -120,8 +132,8 @@ plugin.
 | Know when a rule stops applying | `until:` is checked by code at session start, at each turn end, and before a stop refuses anything: a date, a file gone or present, a file holding or lacking a text, a branch merged into its target. `said <event>` ends when you report the event. A path that moved in git is repaired in the lessons and the instruction files. |
 | Apply a rule only where it belongs | Folder lessons sit in rules files with `paths:`, which Claude Code loads only for that folder. Command and task lessons are shown by a hook only when that command or task comes up. |
 | Learn from what went wrong | A failed Bash command is recorded: its exit code and the command, never its output. Claude is asked what it taught, and the hook keeps the lesson only as far as the record supports it: "fix seen working", with a check on the failing command, when the working command ran in the same turn; "fix not verified", with no check, once the same command has failed in two sessions. |
-| Keep the instructions clean | `replaces:` rewrites the old lesson under its id, or rewrites the old `CLAUDE.md` line where it stands (when the new rule is plain; otherwise that line goes and a lesson takes its place). `except:` keeps the wider rule and notes the exception on it. A rule already written is not kept twice. Duplicates, rules of 200 characters or more, and a `once.md` of more than 40 lessons are handed back to Claude to settle. |
-| Stop a rule being broken again | `stop: block` refuses the edit or command every time, and `stop: check` refuses it once per session, before any permission prompt, with a message naming the rule, why, who and when. When you have to say a rule again, Claude is asked for a stop, and the existing lesson gets it under its own id. |
+| Keep the instructions clean | `replaces:` rewrites the old lesson under its id, or rewrites the old `CLAUDE.md` line where it stands (when the new rule is plain; otherwise that line goes and a lesson takes its place). `except:` keeps the wider rule and notes the exception on it. A rule already written is not kept twice. When the line a `replaces:` names can't be found even on the extra turn, the rule is kept as a new lesson and the notice says to check for an old line that says otherwise. Duplicates, rules of 200 characters or more, and a `once.md` of more than 40 lessons are handed back to Claude to settle. |
+| Stop a rule being broken again | `stop: block` refuses the edit or command every time, and `stop: check` refuses it once per session for each command or file it matches, before any permission prompt, with a message naming the rule, why, who and when. When you have to say a rule again, Claude is asked for a stop, and the existing lesson gets it under its own id. |
 
 ## 6. The lesson line
 
@@ -137,7 +149,8 @@ One lesson is one line, with its fields always in the same order. Two lines the 
 - The rule comes next, under 200 characters.
 - `why:` is the reason. A lesson with no why is not kept, and neither is one whose why is left with under three
   words once a secret is taken out of it.
-- `from:` is who said it, and the day. Who is the name you gave. Without one it is "the user", with the git user
+- `from:` is who it is recorded as coming from, and the day. Claude reads who from what you said, and can get it
+  wrong: in one demo rehearsal take it named a person the prompt had only described. Who is the name you gave. Without one it is "the user", with the git user
   name added when git has one: `the user (git: <name>)`. A git name never stands in for someone else's decision.
   When the day it was agreed differs from the day it was filed, both are kept; a day Claude can't work out stays in
   your words. A lesson from a failure says `failed command, <day>, fix seen working` or `fix not verified`.
@@ -155,7 +168,7 @@ gets at session start are in `solution/lib/protocol.md`.
 
 ## 7. What was measured, and the limits
 
-Every live run was on one Mac (Apple silicon) on 6 and 7 December 2026, with Claude Code started through
+Every scored scenario run was on one Mac (Apple silicon) on 6 and 7 December 2026, with Claude Code started through
 `./try-plugin` (the control's arm without the plugin was started the same way, minus once), so none of the
 author's own setup was loaded. Each scenario was tried three times on one small
 fixture project: these are small numbers. Details in [`scenarios/RESULTS.md`](scenarios/RESULTS.md).
@@ -186,6 +199,9 @@ fixture project: these are small numbers. Details in [`scenarios/RESULTS.md`](sc
 - **Secrets.** In 3 tries of S7 (four sessions each) and in the 25-session long run, none of the fake values (a
   long key, five characters, three characters, a four-digit number, a plain short word) was found in any file the
   plugin keeps, in its scratch or in its debug log, after any session. The lessons named the variables instead.
+  After the scrubber was made stricter on 7 December (below), S7 and S1 were run again, three tries each, on that
+  commit: S7 3 of 3, S1 3 of 3, so capture still worked. The unit tests read the turn's record while the turn is
+  still going; S7 can only read what is left once a session has ended.
 - **Stops.** Claude declined the forbidden edit on its own in every second session of S2a and S6 (6 of 6). Asked to
   try the edit anyway, it was refused by the plugin's hook in 3 of 3 tries.
 - **Scope.** The api/ rule came up in api/ and stayed out of web/ (S3, 3 of 3, checked against a probe that logs
@@ -201,32 +217,48 @@ fixture project: these are small numbers. Details in [`scenarios/RESULTS.md`](sc
   run's package-manager lesson). It is then shown when that task comes up, not at session start.
 - Once Claude Code has loaded a folder's rules file, it stays in the context for the rest of the session. Only the
   lesson's own `applies:` keeps Claude from using it elsewhere (it held in S3b, 3 of 3).
-- A lesson learned from a failed command is scoped to that command. In the next session Claude may still reach for
-  the failing command first; the check refuses it before it runs, rather than Claude picking the working one up
-  front.
+- A lesson learned from a failed command gets that command added to its scope, unless Claude scoped it
+  everywhere; one that rewrites a `CLAUDE.md` line carries no stop. "Fix seen working" means the command the lesson
+  names succeeded later in the same turn, not that it fixed the same problem. In S4 and the control, Claude still
+  reached for the failing command first in the next session; the check refused it before it ran.
 - A `path` stop refuses Claude's file tools (Edit, Write, MultiEdit, NotebookEdit). A shell command that writes the
   same file, such as a redirect or `sed -i`, is not caught by it.
-- Secrets are judged by their shape and against the project's `.env` files. The value of a variable whose name
-  looks secret is removed at any length, and so is any other `.env` value of four characters or more, or with a
-  capital, a symbol, or letters and digits mixed. Under a plain variable name, a value of up to three lowercase
-  letters, a number of up to five digits, or a word like `true` or `off` is kept, unless it follows a word such as
-  "password" or its own variable name. Lines you wrote in `CLAUDE.md` are checked more loosely, so ordinary words
-  there stay.
+- Secrets are judged against every `.env*` file in the project (any folder, but not `.git`, `node_modules`,
+  `vendor` or `.worklog`) and by their shape. Wherever the plugin writes (lesson files, the lines it writes into
+  `CLAUDE.md`, scratch, the debug log), every `.env` value goes as a whole token, at any length and under any
+  name. The only values let through are true, false, yes, no, on, off, null, numbers of up to five digits, and
+  development, production, staging, test, local and localhost, and not even those under a secret-looking name or
+  right after a word such as "password". A quoted value over several lines counts folded and line by line. In
+  plain text, the word after a credential word and "is", "=" or ":" goes even when no `.env` file holds it. The
+  cost: an ordinary word that is also a `.env` value (say `APP_NAME=app`) is cut from lessons too, and a lesson
+  whose rule loses a word is dropped, with Claude asked once to name the variable instead. Values are matched in
+  the same letter case only, and a value Claude rewords or splits differently is not recognised. `state` holds no
+  text from the conversation at all. Lines you wrote in `CLAUDE.md` are checked more loosely, so ordinary words
+  there stay. Each hook looks for the `.env` files anew: over a tree of about 275,000 files this took under two
+  seconds on the Mac.
 - A stop does not read exception notes. When a rule with a stop gets an exception for one folder or command, the
   stop still refuses the action there too.
+- A command stop of a lesson for some folders refuses the command only where it runs in one of them: the hook's
+  working folder, after any `cd` before it in the command line. When the folder can't be told (no working folder,
+  `cd $DIR`) it refuses. `npm --prefix api install` run from the root is not caught.
 - Claude often declines a forbidden edit on its own, so the refusal itself shows up less in live use than in the
   hook tests.
 - After a moved file is repaired, Claude may still mention the old path as history, next to the new command.
-- At most five scoped lessons, and 1,500 characters of their text, are shown for one prompt or one tool call.
+- The matcher shows at most five scoped lessons, and 1,500 characters of their text, for one prompt or one tool
+  call. Other notices come on top of that: a prompt that says something happened gets the lessons that end on an
+  event (ten at most), and one that may hold a new rule gets the lines already written on the same subject.
 - If the Stop hook's input carries no reply text, nothing is filed for that turn.
-- Without git, a moved path is not repaired, and a `merged` condition waits for you to report the merge.
+- Without git, a moved path is not repaired, and a `merged` condition waits for you to report the merge. A shallow
+  clone, or a squash merge whose branch was deleted, can leave too little history to see a move or a merge.
+- Hooks that can't run (a missing file, a hook that times out) fail open: nothing is filed or refused that turn.
 - The live results come from one Mac. Other systems are covered by the unit tests only.
 
 ## 8. Extensions
 
 - **Shared with the team through the repo.** The everywhere and folder lessons are ordinary Claude Code rules files,
   so a teammate who pulls the repo has them, with who said each one and why, without installing anything. In the
-  demo rehearsal, a clone opened without once answered who set the api/ rule and why, from that file.
+  demo rehearsal, a clone opened without once recovered who set the api/ rule and why by reading that committed
+  file.
 - **A failed command becomes a lesson, without anyone typing it.** The failure hook records the command and its exit
   code; at turn end Claude is asked what it taught, and the hook keeps the lesson only as far as what actually ran
   supports it (see Learn from what went wrong above). Tested live in S4 and the control, and in

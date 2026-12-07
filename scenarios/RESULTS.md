@@ -188,3 +188,16 @@ Session 2, three tries per arm:
   in the hook tests; S6's probe session is where it is seen live.
 - After a moved file is repaired, Claude may still name the old path as history ("used to live at ..."), next to
   the new command.
+
+## After the stricter scrubber (7 December 2026, evening)
+
+Every `.env` value now goes wherever the plugin writes, from `.env*` files in every folder, with only a short list of
+values let through (see the README's limits). To see whether capture still worked, S7 and S1 were run again, three
+tries each, on that commit (92444b9), from a separate checkout so later edits could not mix in:
+
+- S7: 3 of 3. No fake value after any session; the lessons named PAYMENTS_SANDBOX_KEY, STAGING_PHRASE and DOOR_PIN.
+- S1: 3 of 3.
+
+Logs: `scenarios/logs/20261207T205239Z-s7-try*/` and `scenarios/logs/20261207T205239Z-s1-try*/` (git-ignored). The
+S7 scanner was tightened after these runs (a file it can't read now fails the check), and S5b's answer check now ties
+each tool to its folder; neither was run live again. All 9 saved S5b session-2 answers pass the new reading.
