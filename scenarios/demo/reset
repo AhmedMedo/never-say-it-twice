@@ -45,6 +45,8 @@ take() {
 # user name. The clone is made again only when this repo has a newer commit.
 KIT=/tmp/once-kit
 kit() {
+  # Run from the clone itself (as the shot list does), there is nothing to make.
+  [ "$(cd "$REPO" && pwd -P)" = "$(cd "$KIT" 2>/dev/null && pwd -P)" ] && return 0
   if [ -e "$KIT" ]; then
     [ -f "$KIT/.git/once-demo-take" ] || die "$KIT exists and was not made by this script; remove it yourself"
     [ "$(git -C "$KIT" rev-parse HEAD 2>/dev/null)" = "$(git -C "$REPO" rev-parse HEAD)" ] && return 0
