@@ -14,6 +14,7 @@ log() {
 
 # The project: CLAUDE_PROJECT_DIR, which Claude Code sets for hooks, else the current folder.
 ONCE_PROJECT=${CLAUDE_PROJECT_DIR:-$PWD}
+export ONCE_PROJECT
 ONCE_DIR=$ONCE_PROJECT/.claude/once
 ONCE_RULES=$ONCE_PROJECT/.claude/rules/once.md
 ONCE_MOMENTS=$ONCE_DIR/moments.md
@@ -254,7 +255,15 @@ once_stops() {
   ONCE_STOPLOG=
   _today=$(date +%Y-%m-%d)
   once_until_met
-  _out=$(printf '%s\n' "$3" | ONCE_MATCH=$1 ONCE_TOOL=$2 ONCE_TODAY=$_today ONCE_FILES=$ONCE_FILES ONCE_MET=$ONCE_MET \
+  # Where a command runs, for the stop of a lesson that holds in some folders only: the hook input's cwd, from the
+  # project root ("" the root, "-" outside the project, "?" not known).
+  _cwd=$(json_get cwd) || _cwd=
+  case $_cwd in
+    '') _cwd='?' ;;
+    "$ONCE_PROJECT" | "$ONCE_PROJECT"/) _cwd= ;;
+    *) _cwd=$(once_relpath "$_cwd") || _cwd=- ;;
+  esac
+  _out=$(printf '%s\n' "$3" | ONCE_CWD=$_cwd ONCE_MATCH=$1 ONCE_TOOL=$2 ONCE_TODAY=$_today ONCE_FILES=$ONCE_FILES ONCE_MET=$ONCE_MET \
     ONCE_RULESDIR=$ONCE_PROJECT/.claude/rules ONCE_DIR=$ONCE_DIR ONCE_HELD=$ONCE_SESSION_DIR/held \
     ONCE_STATE=$ONCE_DIR/state $ONCE_AWK -f "$ONCE_ROOT/lib/scrub.awk" -f "$ONCE_ROOT/lib/lessons.awk" \
     -f "$ONCE_ROOT/lib/stops.awk" 2>/dev/null) || { ONCE_STOPLOG="the stop check failed"; return 1; }

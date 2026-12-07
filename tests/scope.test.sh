@@ -220,4 +220,17 @@ ok "the path file is written" test -f "$R/once-api.md"
 tool Write "$P/api/n.js"
 ok "and its lesson is added before a new file there" has "$(context)" '[L1] Use the envelope'
 
+
+# A path file checked out with CRLF line ends still holds for its folder: its lesson comes up for api/, and the
+# sweep does not take it for a file of the wrong folder.
+project crlf
+mkdir -p "$P/.claude/rules"
+printf -- '---\r\npaths:\r\n  - "api/**"\r\n---\r\n\r\n- [L1] Return errors as {error: {code, message}} | why: the mobile app parses it | from: the user, 2026-12-01 | applies: path api/** | until: not set\r\n' >"$P/.claude/rules/once-api.md"
+cp "$P/.claude/rules/once-api.md" "$T/crlf.before"
+start
+ok "a CRLF path file is left as it is by the sweep" cmp -s "$T/crlf.before" "$P/.claude/rules/once-api.md"
+ok "and no second file is made for its lesson" test ! -e "$P/.claude/rules/once-api-2.md"
+prompt 'Add a route to api/server.js'
+ok "its lesson comes up for a prompt that names api/" has "$OUT" '[L1] Return errors as'
+
 finish

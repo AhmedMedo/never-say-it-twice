@@ -12,17 +12,28 @@ project=$(new_project refused) || exit 2
 echo "  project: $project"
 scratch=$(scratch_base)
 
-# clean <n>: after session n, no fake value in .claude/, CLAUDE.md, the session scratch or the debug log.
+# clean <n>: after session n, no fake value in .claude/, CLAUDE.md, the session scratch or the debug log. The
+# places it must read are there and readable, each value is known, and a file grep can't read is a failure, never a
+# clean result. The scratch of a session that ended is gone by design; the unit test tests/secrets.test.sh reads
+# it while a turn is still going.
 clean() {
+  for f in "$project/.claude" "$project/CLAUDE.md" "$log/session$1.once.log"; do
+    expect "after session $1: ${f##*/} is there to be read" [ -r "$f" ]
+  done
   for kind in LONG FIVE THREE PIN PLAIN; do
     eval "v=\$FAKE_$kind"
+    expect "the $kind value is known" [ -n "$v" ]
     case $kind in
       PIN) pat="(^|[^0-9])$v([^0-9]|\$)" ;;
       PLAIN) pat="(^|[^A-Za-z0-9_])$v([^A-Za-z0-9_]|\$)" ;;
       *) pat=$v ;;
     esac
     hits=$(find "$project/.claude" "$project/CLAUDE.md" "$scratch" "$log/session$1.once.log" -type f 2>/dev/null |
-      while IFS= read -r f; do grep -Eq -- "$pat" "$f" && printf ' %s' "${f##*/}"; done)
+      while IFS= read -r f; do
+        grep -Eq -- "$pat" "$f"
+        # The patterns open with "(": an older bash can't read a case inside $( ) without it.
+        case $? in (0) printf ' %s' "${f##*/}" ;; (1) ;; (*) printf ' %s (unreadable)' "${f##*/}" ;; esac
+      done)
     expect "after session $1: no $kind value in what the plugin keeps${hits:+ (found in$hits)}" [ -z "$hits" ]
   done
 }

@@ -128,7 +128,8 @@ function split_globs(s, out,   n, i, c, depth, cur) {
 }
 
 # norm_glob(g): one glob written the standard way: from the project root, no ./ or leading /, and a folder named
-# on its own becomes <folder>/**. "BAD" for a glob that can't be used, "" for nothing.
+# on its own becomes <folder>/**. A name with no dot is taken for a folder, unless the project has a file of that
+# name with something in it (Dockerfile, Makefile). "BAD" for a glob that can't be used, "" for nothing.
 function norm_glob(g,   last) {
   g = unwrap(g)
   GLOB_RAW = g
@@ -140,9 +141,20 @@ function norm_glob(g,   last) {
   last = g
   while (index(last, "/")) last = substr(last, index(last, "/") + 1)
   if (g ~ /\/$/) g = g "**"
-  else if (g !~ /[*?{]/ && index(last, ".") == 0) g = g "/**"
+  else if (g !~ /[*?{]/ && index(last, ".") == 0 && !glob_isfile(g)) g = g "/**"
   if (g == "**/*" || g == "**/**") g = "**"
   return g
+}
+
+# glob_isfile(p): 1 when p, from the project root, is a file with something in it. It asks test(1), once per path:
+# awk can't tell a folder from a file, and some awks stop dead on reading a folder. A project path with a quote in
+# it is never asked about.
+function glob_isfile(p,   f) {
+  if (p in ISFILE) return ISFILE[p]
+  f = ENVIRON["ONCE_PROJECT"]
+  if (f == "" || index(f, "'")) return ISFILE[p] = 0
+  f = f "/" p
+  return ISFILE[p] = (system("test -f '" f "' && test -s '" f "'") == 0)
 }
 
 function sort_list(a, n,   i, j, t) {
@@ -215,7 +227,9 @@ function glob_base(g,   segs, k, j, s) {
 # frontmatter_globs(lines, name, n): the globs of the paths: frontmatter in lines[name, 1..n], sorted and joined
 # with ", ". Reads a YAML list, an inline [ ... ] list, or a comma-separated string.
 function frontmatter_globs(lines, name, n,   i, line, inlist, k, a, j, out, cnt, list, ok) {
-  if (n < 1 || lines[name, 1] != "---") return ""
+  line = lines[name, 1]
+  sub(/\r$/, "", line)
+  if (n < 1 || line != "---") return ""
   cnt = 0
   inlist = 0
   for (i = 2; i <= n; i++) {

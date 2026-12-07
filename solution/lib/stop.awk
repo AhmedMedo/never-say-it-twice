@@ -670,14 +670,8 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
     if (exc) exc_note(i, note, id)
     return
   }
-  # The same rule in another of our files: that lesson is updated, and moves here under its id. Never for an
-  # exception, which leaves the wider rule where it is.
-  if (!exc && (id = seen_elsewhere(key))) {
-    id = replace_ids(" " id, f, rule, tail)
-    said(id)
-    if (exc) exc_note(i, note, id)
-    return
-  }
+  # The same words in another of our files are another scope's rule (the same rule in a sibling package): they
+  # stay where they are, and this one is filed on its own. A lesson changes scope only through replaces:.
   # Written already in another instruction file, and nothing to add to it: not kept twice.
   if (tk == "" && stp == "" && until == "not set" && applies == "everywhere" && (key in OKEY)) {
     ALREADY = join(ALREADY, OKEY[key])
@@ -697,16 +691,6 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
 function fail_mark(outcome, label) {
   if (outcome == 1) FAILSEEN = join(FAILSEEN, label)
   else if (outcome == 2) FAILNV = join(FAILNV, label)
-}
-
-# seen_elsewhere(key): the id of a lesson in any of our files with the same rule, or 0.
-function seen_elsewhere(key,   n, i, f, j) {
-  n = our_files()
-  for (i = 1; i <= n; i++) {
-    f = FILES[i]
-    for (j = 1; j <= LN[f]; j++) if (ID[f, j] && !GONE[f, j] && rule_key(rule_of(L[f, j])) == key) return ID[f, j]
-  }
-  return 0
 }
 
 # replace_ids(ids, f, rule, tail): rewrites the lowest of the lessons " <id> <id>" as "- [L<id>] <rule><tail>", keeping
@@ -904,19 +888,29 @@ function lint(   n, i, f, j, k, s, cnt, key) {
       if (f == "once.md") cnt++
       s = strip_notes(rule_of(L[f, j]))
       if (length(s) >= 200) lint_add("L" ID[f, j] " has a rule of 200 characters or more", ID[f, j] in NEWID)
-      lint_key(norm(s), "L" ID[f, j], ID[f, j] in NEWID)
+      lint_scoped(norm(s), f == "once.md" ? "everywhere" : f == "moments.md" ? norm(lesson_field(L[f, j], "applies")) : \
+        FM[f], "L" ID[f, j], ID[f, j] in NEWID)
     }
   }
   for (k = 1; k <= NO; k++) for (j = 1; j <= ON[k]; j++) {
     if (!OTEXT[k, j] || ODEL[k, j] || PROT[k, j]) continue
     s = other_rule(O[k, j])
-    if (words(s) >= 3) lint_key(norm(s), OS[k] ":" j, (k, j) in OWRITTEN)
+    if (words(s) >= 3) lint_scoped(norm(s), OEVERY[k] ? "everywhere" : OGLOBS[k], OS[k] ":" j, (k, j) in OWRITTEN)
   }
+  for (i = 1; i <= NLP; i++) if ((LPK[i] "@everywhere") in DUPN) lint_key(LPK[i] "@everywhere", LPL[i], LPN[i])
   for (key in DUPN) if (DUPN[key] > 1) lint_add(DUPL[key] " say the same thing", key in DUPNEW)
   if (cnt > 40) {
     lint_add(".claude/rules/once.md holds " cnt " lessons, over the cap of 40", ONCE_AT_LOAD <= 40)
     OVERCAP = 1
   }
+}
+
+# lint_scoped(key, sc, label, new): the same words say the same thing where they hold alike, and a rule for some
+# places says the same as one for everywhere; the same words in api/ and in web/ are two rules (sibling packages).
+function lint_scoped(key, sc, label, new) {
+  if (key == "") return
+  lint_key(key "@" sc, label, new)
+  if (sc != "everywhere") { LPK[++NLP] = key; LPL[NLP] = label; LPN[NLP] = new }
 }
 
 function lint_key(key, label, new) {

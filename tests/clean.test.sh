@@ -92,8 +92,9 @@ ok "the lesson moves to once-web.md with its id" grep -q "^- \[L4\] Validate inp
 ok "once-api.md, left with no lesson, is gone" test ! -e "$R/once-api.md"
 ok "the receipt names the move" has "$OUT" 'replaced L4 (moved to .claude/rules/once-web.md)'
 stop 'Noted: Validate input with zod | why: every form and route shares them | applies: path api/**'
-is "the same rule in another scope updates that lesson: still one L4" 1 "$(lessons | grep -c 'Validate input')"
-ok "now for api/**, in once-api.md" grep -q '^- \[L4\] .*applies: path api/\*\*' "$R/once-api.md"
+ok "the same words for a sibling folder are a rule of their own: L4 stays for web/**" grep -q '^- \[L4\] Validate input with zod .*applies: path web/\*\*' "$R/once-web.md"
+ok "and api/** gets a lesson of its own in once-api.md" grep -q '^- \[L5\] Validate input with zod .*applies: path api/\*\*' "$R/once-api.md"
+ok "the two sibling rules are not taken for duplicates" lacks "$ERR" 'say the same thing'
 
 # A CLAUDE.md line: rewritten where it stands for a plain rule; written already, it is not kept twice; with an end,
 # the line goes and the lesson is filed.

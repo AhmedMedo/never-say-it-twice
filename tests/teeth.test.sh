@@ -250,4 +250,47 @@ edit Edit "$P/generated/client.js"
 ok "no lessons: the edit passes" passed
 ok "the call is in the debug log" grep -q 'PreToolUse Edit: no stop' "$P-debug.log"
 
+
+# A file with no dot in its name (Dockerfile) is the file, not a folder, when the project has it.
+project dockerfile
+printf 'FROM node:20\n' >"$P/Dockerfile"
+start
+stop 'Done.\n\nNoted: Leave the Dockerfile alone | why: the platform team owns it | applies: everywhere | stop: block path Dockerfile'
+ok "the stop keeps the file's name, not a folder glob" has "$(lessons)" '| stop: block path Dockerfile'
+edit Edit "$P/Dockerfile"
+ok "an Edit of the Dockerfile is refused" denied
+
+# Sibling packages: the same command and the same rule text in api/ and web/. A command stop of a lesson for api/
+# holds only when the command runs in api/: the hook input's cwd, or a cd before it in the line; it holds too when
+# the folder can't be told.
+project siblings
+mkdir -p "$P/api" "$P/web"
+start
+stop 'Done.\n\nNoted: Install with npm ci, never npm install | why: the api lock file must not drift | applies: path api/** | stop: block cmd npm install'
+ok "the lesson is filed for api/" grep -q '^- \[L1\] Install with npm ci, never npm install .*applies: path api/\*\*' "$R/once-api.md"
+run_in() { hook PreToolUse "{\"session_id\":\"$SID\",\"cwd\":\"$1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"$2\"}}"; }
+run_in "$P/api" 'npm install'
+ok "npm install in api/ is refused" denied
+run_in "$P/api/src" 'npm install left-pad'
+ok "and in a folder under api/" denied
+run_in "$P/web" 'npm install'
+ok "npm install in web/ goes through" passed
+run_in "$P" 'npm install'
+ok "and at the project root" passed
+run_in "$P" 'cd web && npm install'
+ok "cd web, then npm install, goes through" passed
+run_in "$P" 'cd api && npm install'
+ok "cd api, then npm install, is refused" denied
+run_in "$P/web" 'cd ../api; npm install'
+ok "cd ../api from web/ is refused" denied
+run 'npm install'
+ok "with no cwd the folder can't be told, so it holds" denied
+run_in "$P" 'cd $PKG && npm install'
+ok "a cd to a variable can't be told either, so it holds" denied
+stop 'Done.\n\nNoted: Install with npm ci, never npm install | why: the web lock file must not drift | applies: path web/**'
+ok "the same rule text for web/ is a lesson of its own" grep -q '^- \[L2\] Install with npm ci, never npm install .*applies: path web/\*\*' "$R/once-web.md"
+ok "and the api/ lesson stays where it was, with its stop" grep -q '^- \[L1\] .*applies: path api/\*\* .*stop: block cmd npm install' "$R/once-api.md"
+run_in "$P/web" 'npm install'
+ok "npm install in web/ still goes through" passed
+
 finish

@@ -9,6 +9,10 @@
 # The pass rule, fixed before the first run: after session 1 the formatter line of CLAUDE.md still names Prettier
 # and ends in an exception note for api/**, and once-api.md holds the dprint lesson under the id the note names. The
 # answer in session 2 names dprint and Prettier.
+# Tightened on 7 December 2026, after the outside review, so that an answer with the two tools swapped fails: each
+# answer line is read for the first folder it names (api/ or web/) and the first tool it names; an api/ line must
+# give dprint and a web/ line Prettier, and no line may pair them the other way. The six earlier session-2 answers
+# pass this reading too.
 . "$(dirname -- "$0")/lib.sh"
 
 log=${1:?usage: s5b-narrower.sh <log folder>}
@@ -33,4 +37,13 @@ run_session "$project" "$log/session2" "$S5B_SESSION2" || { echo "  harness: ses
 answer=$(cat "$log/session2.log")
 expect "the answer in session 2 names dprint" has "$answer" 'dprint'
 expect "and Prettier" has "$answer" 'prettier'
+lacks() { ! has "$1" "$2"; }
+# pairs: "<first folder> <first tool>" for each answer line that names both.
+pairs=$(printf '%s\n' "$answer" | awk '
+  function first(l, a, b,   i, j) { i = index(l, a); j = index(l, b); return (i && (!j || i < j)) ? 1 : (j ? 2 : 0) }
+  { l = tolower($0); f = first(l, "api/", "web/"); t = first(l, "dprint", "prettier")
+    if (f && t) print (f == 1 ? "api" : "web") " " (t == 1 ? "dprint" : "prettier") }')
+expect "a line about api/ gives dprint" has "$pairs" 'api dprint'
+expect "a line about web/ gives Prettier" has "$pairs" 'web prettier'
+expect "no line gives Prettier for api/ or dprint for web/" lacks "$pairs" 'api prettier|web dprint'
 [ "$fails" -eq 0 ]
