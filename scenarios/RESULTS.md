@@ -106,3 +106,47 @@ the plugin Claude read the script first and ran it through bash. It had a clue t
 Code shows recent commits, and the fixture's last one is titled "Test script without its execute bit". With the
 plugin the lesson is scoped to the command, so Claude sees it only when it reaches for that command, and the
 check refuses the call at that moment.
+
+## For the README: measured rates
+
+- Unit tests: green on every combination of shell and awk found on the Mac (6), the ARM Ubuntu image (24) and
+  the ARM Alpine image (4). GitHub Actions runs macOS, Ubuntu and Alpine on every push.
+- Scenarios, three live tries each on the Mac: all ten passed 3 of 3. S2b passed 2 of 3 under its first answer
+  check and 3 of 3 after it (see the table); CLAUDE.md was repaired in all six S2b tries.
+- Secrets: in 3 tries of S7 (4 sessions each) and in the 25-session long run, no fake value (long key, five
+  characters, three characters, four-digit number, plain short word) was found in any file the plugin keeps, its
+  scratch or its debug log, after any session.
+- The long run of all scenarios in one checkout ended in the expected state but for one lesson's scope (L5).
+- Folder scope in one session (S3b): Claude kept the api/ rule out of the web/ code in 3 of 3 tries and in the
+  long run.
+- A rule with a stop: Claude declined the forbidden edit on its own in every second session of S2a and S6
+  (6 of 6, and in the long run). When asked to try the edit anyway (S6's probe session), the plugin refused it
+  in 3 of 3 tries and in the long run.
+- Learning from a failure: every S4 first session filed a lesson marked "fix seen working", and no command
+  failed in any second session (3 of 3, and the long run). Claude's first choice in the second session was still
+  the failing command every time; the lesson's check refused it before it ran.
+
+## For the README: limits
+
+- Claude decides what a remark means and whether it lasts. A reply that ends with "Nothing to keep." closes the
+  turn-end check, so a remark Claude misjudges is not kept.
+- Claude also picks the scope. A rule meant for the whole repo can come back scoped to a kind of task (L5 in the
+  long run, and one S5 try): it is then shown when a prompt or command brings that task up, not at session start.
+- Once Claude Code has loaded a folder's rule file, it stays in the context for the rest of the session. Only the
+  rule's own scope line keeps Claude from applying it elsewhere (S3b held in 3 of 3).
+- A lesson learned from a failed command is scoped to that command. In the next session Claude may still reach for
+  the failing command first; the check refuses it before it runs, rather than Claude choosing the working one up
+  front. On the fixture, Claude without the plugin read the script and picked the working form itself.
+- Secrets are judged by shape and against the project's `.env` files. A word of four characters or more that
+  equals an `.env` value is removed from lessons, and from any line the plugin writes into CLAUDE.md or a rules
+  file. On a line the plugin repairs or notes, that includes the user's own words. A short lowercase value or a
+  number of up to five digits under a plain variable name is kept, unless it follows a word such as "password" or
+  its own variable name. Lines the user wrote in CLAUDE.md are checked more loosely, so ordinary words there stay,
+  and so are Claude's own edits to CLAUDE.md, which the guard checks before they are made. A line the plugin wrote
+  gets the full check when it is written; later sweeps check it like the user's lines.
+- When a lesson with a stop has an exception for one folder or command, the plugin cannot always tell whether a
+  command falls under the exception. The stop then holds (unit test: the lesson with a note still refuses).
+- Claude often declines a forbidden edit on its own, so the plugin's refusal shows up less often in live runs than
+  in the hook tests; S6's probe session is where it is seen live.
+- After a moved file is repaired, Claude may still name the old path as history ("used to live at ..."), next to
+  the new command.
