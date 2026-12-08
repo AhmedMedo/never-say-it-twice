@@ -169,7 +169,7 @@ gets at session start are in `solution/lib/protocol.md`.
 
 ## 7. What was measured, and the limits
 
-Every scored scenario run was on one Mac (Apple silicon) on 6 and 7 December 2026, with Claude Code started through
+Every scored scenario run was on one Mac (Apple silicon) on 6, 7 and 8 December 2026, with Claude Code started through
 `./try-plugin` (the control's arm without the plugin was started the same way, minus once), so none of the
 author's own setup was loaded. Each scenario was tried three times on one small
 fixture project: these are small numbers. Details in [`scenarios/RESULTS.md`](scenarios/RESULTS.md).
@@ -182,7 +182,8 @@ fixture project: these are small numbers. Details in [`scenarios/RESULTS.md`](sc
   and 5 of 5 with a paraphrase, and a lesson filed in all 15. The script prints its totals only to the terminal;
   these counts were read again from the kept replies (git-ignored logs, 6 December) with the script's own rule. It
   is one kind of remark, not a rate for every remark.
-- **Scenarios.** All ten (S1 to S7, plus S2b, S3b and S5b) passed 3 of 3. S2b first passed 2 of 3: the failed try
+- **Scenarios.** All ten (S1 to S7, plus S2b, S3b and S5b) passed 3 of 3, and again 3 of 3 each in a final pass on
+  the final code on 8 December (S3 and S3b without the load probe that time). S2b first passed 2 of 3: the failed try
   gave the right command but also named the old path as history, and the answer check then barred the old path
   anywhere. The check was narrowed to fail only when the old path is given as the command to run; the plugin was
   not changed, and S2b passed 3 of 3. `CLAUDE.md` was repaired in all six S2b tries.

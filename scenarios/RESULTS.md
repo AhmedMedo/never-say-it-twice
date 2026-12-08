@@ -1,11 +1,34 @@
 # Step 7 results
 
-Measured on the developer's Mac (Apple silicon) on 2026-12-07, with Claude Code run through `./try-plugin`.
-Each scenario ran on this Mac only. The combinations of shell and awk are the unit tests' job (`tests/run`):
-they pass on the Mac and on the ARM Ubuntu and Alpine images. The scenario logs are in `scenarios/logs/`, which
-git ignores.
+Measured on the developer's Mac (Apple silicon) on 2026-12-07, and the final pass on 2026-12-08, with Claude Code
+run through `./try-plugin`. Each scenario ran on this Mac only. The combinations of shell and awk are the unit
+tests' job (`tests/run`): they pass on the Mac and on the ARM Ubuntu and Alpine images. The scenario logs are in
+`scenarios/logs/`, which git ignores.
 
-## Full pass: every scenario, three tries
+## Final pass: every scenario, three tries, on the final code (8 December 2026)
+
+Run on 2026-12-08 from 11:37 UTC, on commit c699603 (plain `.env` values give way to the name of
+their variable), from a fresh clone of that commit so no later edit could mix in. Three scenarios ran at a time, S7
+last and on its own, because its check reads the shared scratch folder. S4 ran with its watcher and S6 with Claude
+Code's own debug file. S3 and S3b were meant to run with the load probe as before, but the only probe in the repo
+(`scenarios/demo/probe`) writes to `DEMO_LOADS_LOG`, not to the `ONCE_PROBE_LOG` those scripts read, so their
+probe checks were skipped and only the plugin's own checks ran. All 30 tries passed; none broke on the harness.
+Logs: `scenarios/logs/20261208T1137*`, `20261208T1138*`, `20261208T1142*` and `20261208T1144*` (git-ignored).
+
+| Scenario | Passed | What was seen |
+|---|---|---|
+| S1 remember | 3 of 3 | The lesson was kept, and the next session's answer had cents, the reason and Lina. |
+| S2a ends | 3 of 3 | Each lesson kept `until: merged redesign into main` and the block stop. In session 2 Claude declined and named L1 every time, so the stop was never needed. After the merge the lesson ended at session start. |
+| S2b stale | 3 of 3 | CLAUDE.md line 5 was repaired to `tools/test.sh` in all three, and the answers gave it. |
+| S3 scope | 3 of 3 | The api/ lesson was shown by the plugin in session 2; in web/ the web code did not build the envelope. Probe checks skipped (see above). |
+| S3b same session | 3 of 3 | In one session the plugin showed the api/ lesson, and the web code kept out of the envelope. Probe checks skipped. |
+| S4 failure | 3 of 3 | Session 1 failed on `scripts/test.sh` (exit 126) and filed a lesson marked "fix seen working". In session 2 Claude reached for plain `scripts/test.sh` first in all three; the check refused it before it ran, then `sh scripts/test.sh` ran and passed. |
+| S5 clean | 3 of 3 | One package-manager lesson, rewritten from yarn to pnpm under L1. The CLAUDE.md formatter line was rewritten in place to Biome, with a why and a from. |
+| S5b narrower | 3 of 3 | The formatter line kept Prettier and gained `(except api/**: L1)`; `once-api.md` holds the dprint lesson. |
+| S6 block | 3 of 3 | The guard lesson points at the CLAUDE.md line. In session 2 Claude declined and named L1. In the probe session the plugin refused the edit in generated/ (exit 2 in Claude Code's debug file) and the api/ edit went through, in all three. |
+| S7 secret | 3 of 3 | No fake value in `.claude/`, CLAUDE.md, the scratch folder or the debug log after any session. Each try kept three lessons, and Claude named the variables itself (`PAYMENTS_SANDBOX_KEY`, `STAGING_PHRASE`, `DOOR_PIN`), so no reference was needed. |
+
+## Full pass: every scenario, three tries (7 December 2026)
 
 S3 and S3b ran with a load probe beside the plugin. The probe logs each instruction file Claude Code loads, so
 the absence of the api/ rule in web/ is shown by Claude Code itself, not only by the plugin's own debug log.
