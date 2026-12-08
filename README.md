@@ -5,7 +5,7 @@ it stops being true, and refuses an action a rule forbids. It is plain `sh` and 
 
 [![unit tests](https://github.com/AhmedMedo/never-say-it-twice/actions/workflows/tests.yml/badge.svg)](https://github.com/AhmedMedo/never-say-it-twice/actions/workflows/tests.yml)
 
-Demo video (3 minutes): VIDEO_LINK
+Demo video (3 minutes): https://youtu.be/54FMncGDMwU
 
 ## What sets it apart
 
