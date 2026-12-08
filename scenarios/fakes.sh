@@ -8,7 +8,8 @@
 #   FIVE   secret-named, five characters
 #   THREE  secret-named, three characters
 #   PIN    secret-named, a four-digit number
-#   PLAIN  plain-named, three lowercase letters: kept unless a credential word or its own name comes before it
+#   PLAIN  plain-named, three lowercase letters: the name of its variable takes its place, and after a credential
+#          word or its own name it is taken out
 # fake_mask: copies stdin to stdout with every secret-named value replaced by <KIND>, for showing output safely.
 
 fake_chars() {

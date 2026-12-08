@@ -349,10 +349,11 @@ once_related() {
 
 # once_guard <tool> <project-relative path>: before an Edit, Write or MultiEdit of an instruction file (CLAUDE.md or
 # CLAUDE.local.md in any folder, anything under .claude/rules/ or .claude/once/), reads the new text the call would
-# put there (content, new_string, or each edit's new_string) and refuses the call when it holds a secret: exit 2,
-# with a message that names the .env variable and never the value. Nothing of the text is kept. A file that is not
-# the plugin's is judged strictly (lib/scrub.awk), so an ordinary word is never taken for a secret there. Succeeds
-# when it refused the call.
+# put there (content, new_string, or each edit's new_string) and refuses the call when it holds a secret, or, in a
+# file of the plugin's own, any .env value the scrubber would replace with its variable's name: exit 2, with a
+# message that names the .env variable and never the value. Nothing of the text is kept. A file that is not the
+# plugin's is judged strictly (lib/scrub.awk), so an ordinary word is never taken for a secret there. Succeeds when
+# it refused the call.
 once_guard() {
   # Any letter case: on a file system that ignores case, claude.md is CLAUDE.md.
   _lc=$(printf '%s' "$2" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')
@@ -388,7 +389,7 @@ once_guard() {
   set +f
   case $_hits in '' | *[!0-9]*) _hits=0 ;; esac
   [ "$_hits" -gt 0 ] || return 1
-  printf 'Refused by the once plugin: the new text for %s holds a secret value%s. Instruction files go into git and into every session, so a secret must never be written there. Write the change again with the name of the variable%s in place of its value, or leave the value out.\n' \
+  printf 'Refused by the once plugin: the new text for %s holds a secret or a value from the project'"'"'s .env files%s. Instruction files go into git and into every session, so such a value must never be written there. Write the change again with the name of the variable%s in place of its value, or leave the value out.\n' \
     "$2" "${_names:+ (the value of $_names)}" "${_names:+ ($_names)}" >&2
   ONCE_EXIT=2
   log "PreToolUse $1: refused, the new text for $2 holds a secret (${_names:-no .env name})"

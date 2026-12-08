@@ -295,13 +295,14 @@ function drop_note(s, id) {
 function rule_key(rule) { return norm(strip_notes(rule)) }
 
 # other_rule(line): the rule a line of another instruction file states: no list marker or indent, no exception
-# notes, and no "(why: ...; from: ...)" the plugin added when it wrote the line.
+# notes, and no "(why: ...; from: ...)" the plugin added when it wrote the line. Its why and from may hold brackets
+# of their own, one deep: a reference such as "the value of CACHE_DRIVER (.env)", or "the user (git: Dev)".
 function other_rule(line) {
   sub(/\r$/, "", line)
   line = strip_notes(line)
   sub(/^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/, "", line)
   sub(/^[ \t]+/, "", line)
-  sub(/ *\(why: [^()]*; from: [^()]*\) *$/, "", line)
+  sub(/ *\(why: ([^()]|\([^()]*\))*; from: ([^()]|\([^()]*\))*\) *$/, "", line)
   return line
 }
 

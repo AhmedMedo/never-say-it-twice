@@ -80,17 +80,27 @@ same "secret-named: the four-digit number, far from any credential word" "the do
   "the door code for the test device is $FAKE_PIN"
 same "secret-named: a short value inside a longer word is left (whole tokens only)" "a${FAKE_THREE}b 1${FAKE_PIN}0" "a${FAKE_THREE}b 1${FAKE_PIN}0"
 
-# Every other value goes, as a whole token, whatever its length or its variable's name.
-same "a short plain-named value" "the $R sandbox and $R" "the owl sandbox and ab"
-same "after a credential word" "the staging login uses the password $R" "the staging login uses the password owl"
+# Every other value goes as a whole token, whatever its length: in a credential context it is removed, and
+# anywhere else the name of its variable takes its place, with the file it is in.
+same "a short plain-named value: its variable takes its place" \
+  "the value of STAGING_PHRASE (.env) sandbox and the value of APP_TINY (.env.local)" "the owl sandbox and ab"
+same "after a credential word it is removed" "the staging login uses the password $R" "the staging login uses the password owl"
 same "quotes and punctuation" "password: '$R'" "password: 'owl'"
-same "far from any credential word" "Use a password. Then the $R site." "Use a password. Then the owl site."
-same "NAME=value" "STAGING_PHRASE=$R" "STAGING_PHRASE=owl"
-same "four characters or more" "deploy to $R first" "deploy to preview first"
-same "a capital" "mode $R" "mode Dev"
-same "letters and digits mixed" "zone $R" "zone e2"
-same "a number of six digits" "big $R" "big 123456"
+same "far from any credential word" "Use a password. Then the value of STAGING_PHRASE (.env) site." \
+  "Use a password. Then the owl site."
+same "right after its own name it is removed" "STAGING_PHRASE=$R" "STAGING_PHRASE=owl"
+same "four characters or more" "deploy to the value of APP_STAGE (.env.local) first" "deploy to preview first"
+same "a capital" "mode the value of APP_MODE (.env.local)" "mode Dev"
+same "letters and digits mixed" "zone the value of APP_ZONE (.env.local)" "zone e2"
+same "a number of six digits" "big the value of APP_BIG (.env.local)" "big 123456"
 same "inside a longer word it stays (whole tokens only)" "the owlish previews" "the owlish previews"
+same "an article goes into the reference, and a capital stays" \
+  "The value of APP_STAGE (.env.local) runs. Use the value of APP_STAGE (.env.local) site and the value of APP_MODE (.env.local) build" \
+  "The preview runs. Use a preview site and an Dev build"
+STRICT=1
+same "strict: a plain-named value in a line the user wrote stays, with no reference" "deploy to preview first" \
+  "deploy to preview first"
+STRICT=
 
 # The only values let through, unless a credential word or their own name comes before them.
 same "true, small numbers and the plain environment words stay" "flag true on port 3000, deploy to staging on localhost" \
@@ -102,12 +112,86 @@ same "an allowed value right after its own name goes" "APP_ENV is $R today" "APP
 same "a small number after a credential word goes" "pin code $R" "pin code 3000"
 
 # A quoted value over two lines: folded onto one line, and each line on its own.
-same "two-line value, folded" "the fixture phrase is $R" "the fixture phrase is heron maple"
-same "two-line value, one line of it" "the $R and the $R" "the heron and the maple"
-same "a double-quoted value with \\n in it" "seed with $R then $R" "seed with lilac then quartz"
+same "two-line value, folded" "the fixture phrase is the value of FIXTURE_PHRASE (.env.multi)" \
+  "the fixture phrase is heron maple"
+same "two-line value, one line of it" \
+  "the value of FIXTURE_PHRASE (.env.multi) and the value of FIXTURE_PHRASE (.env.multi)" "the heron and the maple"
+same "a double-quoted value with \\n in it" "seed with the value of SEED_WORDS (.env.multi) then the value of SEED_WORDS (.env.multi)" \
+  "seed with lilac then quartz"
+same "after a credential word, a two-line value is removed" "the seed password is $R" "the seed password is heron maple"
 
 # The scrubber can run twice over the same text.
 once=$(sc "its password is owl and $FAKE_FIVE")
 same "scrubbing twice changes nothing more" "$once" "$once"
+once=$(sc "Then the owl site, a preview build and the heron maple fixture in zone e2")
+same "scrubbing twice changes nothing more, references included" "$once" "$once"
+
+# A typical Laravel .env, and a .env.example beside it. A value that several variables or files hold names each of
+# them; a value that a secret-looking name holds in any file is removed everywhere, under every name.
+mkdir -p "$T/laravel"
+pw=Tq$((5 * 7))vLm$((2 + 6))x
+printf 'APP_NAME=app\nDB_CONNECTION=mysql\nCACHE_DRIVER=redis\nQUEUE_CONNECTION=sync\nDB_PASSWORD=%s\nREDIS_HOST=redis\nLOG_CHANNEL=stack\n' "$pw" >"$T/laravel/.env"
+printf 'CACHE_DRIVER=redis\nDEPLOY_TOKEN=stack\n' >"$T/laravel/.env.example"
+mkdir -p "$T/laravel/api" && printf 'QUEUE_CONNECTION=database\n' >"$T/laravel/api/.env"
+ONCE_ENVFILES="$T/laravel/.env.example
+$T/laravel/api/.env
+$T/laravel/.env
+"
+ONCE_PROJECT=$T/laravel
+export ONCE_PROJECT
+same "laravel: every variable and every file that holds the value, from the project root" \
+  "Use the value of CACHE_DRIVER or REDIS_HOST (.env, .env.example) for the cache" "Use redis for the cache"
+same "laravel: a value only in a package's .env names that file" "queue on the value of QUEUE_CONNECTION (api/.env)" \
+  "queue on database"
+same "laravel: held by a secret-looking name in another file, it is removed everywhere" "log to $R" "log to stack"
+same "laravel: the password goes wherever it is" "db $R and ${R}x" "db $pw and ${pw}x"
+same "laravel: after a credential word, a plain value is removed" "the cache password is $R" "the cache password is redis"
+same "laravel: right after its own name, a plain value is removed" "REDIS_HOST=$R" "REDIS_HOST=redis"
+same "laravel: inside a path, a whole token" "keep models in the value of APP_NAME (.env)/Models" "keep models in app/Models"
+once=$(sc "Use redis for the mysql queue on sync, app/Models and the stack log, password $pw")
+same "laravel: scrubbing twice changes nothing more" "$once" "$once"
+ok "laravel: and the password is gone" lacks "$once" "$pw"
+ONCE_PROJECT=
+ok "laravel: with no project root, the file is shown by its own name" has "$(sc 'queue on database')" "(.env)"
+
+# A reference never holds a value itself. A file path that holds one is left out of it; when a value is in the words
+# of the reference, or in a name, the value is removed instead.
+mkdir -p "$T/refs/api" "$T/refs/apps/admin"
+printf 'CACHE_DRIVER=redis\n' >"$T/refs/.env"
+printf 'APP_ENV=testing\nDB_CONNECTION=sqlite\n' >"$T/refs/.env.testing"
+printf 'SERVICE_NAME=api\n' >"$T/refs/api/.env"
+printf 'ADMIN_PASSWORD=admin\nADMIN_HOST=adminhost\n' >"$T/refs/apps/admin/.env"
+ONCE_ENVFILES="$T/refs/.env
+$T/refs/.env.testing
+$T/refs/api/.env
+$T/refs/apps/admin/.env
+"
+ONCE_PROJECT=$T/refs
+same "refs: a file path that holds a value is left out (.env.testing)" \
+  "tests run on the value of DB_CONNECTION, the value of APP_ENV env" "tests run on sqlite, the testing env"
+same "refs: and a folder that is a value (api/.env)" "Run the value of SERVICE_NAME tests" "Run api tests"
+same "refs: a folder that is a secret value is never written" "$R panel uses the value of ADMIN_HOST" "admin panel uses adminhost"
+same "refs: a file path that holds no value stays" "Use the value of CACHE_DRIVER (.env)" "Use redis"
+printf 'CACHE_DRIVER=redis\nFILLER_WORD=of\n' >"$T/refs/.env"
+same "refs: a value in the words of every reference: the values are removed instead" "Use $R $R it" "Use redis of it"
+ONCE_PROJECT=
+
+# The characters the scrubber marks with never come in: one inside a value can't hide it.
+ONCE_ENVFILES="$T/laravel/.env"
+c3=$(printf '\003')
+same "a control character inside a value does not hide it" "pw $R and the value of CACHE_DRIVER or REDIS_HOST (.env)" \
+  "pw $(printf '%s' "$pw" | cut -c1-4)$c3$(printf '%s' "$pw" | cut -c5-) and redis"
+
+# A value that looks like a secret by its shape counts as secret, whatever its variable's name.
+p=post
+url="${p}gres://dbuser:$(fake_chars 12)@db.example.com:5432/shop"
+p=gh
+tok="${p}p_$(fake_chars 36)"
+salt=$(fake_chars 21)7q4
+printf 'DATABASE_URL=%s\nSIGNING=%s\nSALT_WORD=%s\n' "$url" "$tok" "$salt" >"$T/shape.env"
+ONCE_ENVFILES="$T/shape.env"
+same "a URL with a password, under a plain name, is removed" "connect to $R now" "connect to $url now"
+same "a token, under a plain name, is removed" "sign with $R" "sign with $tok"
+same "a random string, under a plain name, is removed" "salt $R" "salt $salt"
 
 finish

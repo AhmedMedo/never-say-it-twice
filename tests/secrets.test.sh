@@ -5,12 +5,14 @@
 # the hook's output. Each case also checks its one expected result, so a writer that writes nothing fails.
 # A failure names the kind of value and the file, never the value itself.
 #
-# Every value of every .env* file in the project goes, as a whole token, whatever its length, its variable's name
-# or the words near it. The only values let through are true, false, yes, no, on, off, null, numbers of up to five
-# digits and the words development, production, staging, test, local and localhost, and not even those after a
-# credential word or their own name, or under a secret-looking name. In plain text, the word after a credential
-# word and "is", "=" or ":" goes too. When the rule itself loses a value, the lesson is dropped and Claude is asked
-# to name the variable instead.
+# No value of any .env* file in the project is written, as a whole token, whatever its length. A value under a
+# secret-looking name, or in a credential context (a credential word before it, or its own name), is removed, and
+# when the rule itself loses one, the lesson is dropped and Claude is asked to name the variable instead. Any other
+# value gives way to a reference to its variable, "the value of NAME (.env)", and the lesson is kept, unless the
+# value is in applies, until or stop, where a reference can't stand in for a path, command or condition. The only
+# values let through are true, false, yes, no, on, off, null, numbers of up to five digits and the words
+# development, production, staging, test, local and localhost, and not even those in a credential context. In plain
+# text, the word after a credential word and "is", "=" or ":" goes too.
 . "$(dirname -- "$0")/lib.sh"
 . "$ROOT/scenarios/fakes.sh"
 HOOK=$SOL/hooks/once.sh
@@ -72,7 +74,7 @@ leak() {
     eval "_v=\$FAKE_$_k"
     [ -n "$_v" ] || { failed=$((failed + 1)); printf '  FAIL %s: no value for %s\n' "$_case" "$_k"; continue; }
     case $_k in
-      LONG | FIVE | THREE) _pat=$_v ;;
+      LONG | FIVE | THREE | DBPW) _pat=$_v ;;
       PIN) _pat="(^|[^0-9])$_v([^0-9]|\$)" ;;
       *) _pat="(^|[^A-Za-z0-9_])$_v([^A-Za-z0-9_]|\$)" ;;
     esac
@@ -127,14 +129,17 @@ for k in LONG FIVE THREE PIN; do
 done
 
 # The same short plain-named value, with and without a credential word (or its own name) before it: it goes
-# every time. In the rule, the lesson is dropped and Claude is asked to name the variable.
+# every time. Free of any credential word, the name of its variable takes its place and the lesson is kept; after
+# one, in the rule, the lesson is dropped and Claude is asked to name the variable.
 play plain-free "Noted: Payment previews go to the owl sandbox | why: owl mirrors the production data | applies: everywhere"
-dropped plain-free PLAIN
+same "plain-free: kept, with the variable in place of the value" \
+  "- [L1] Payment previews go to the value of $FAKE_PLAIN_NAME (.env) sandbox | why: the value of $FAKE_PLAIN_NAME (.env) mirrors the production data | from: $from_user | $tail" "$LESSONS"
+same "plain-free: the hook lets the turn end (exit 0)" 0 "$STOPRC"
 leak plain-free $ALL
 
 play plain-free-why "Noted: Payment previews go to the shared sandbox | why: owl mirrors the production data | applies: everywhere"
-same "plain-free-why: kept, with the value removed from the why" \
-  "- [L1] Payment previews go to the shared sandbox | why: [secret removed] mirrors the production data | from: $from_user | $tail" "$LESSONS"
+same "plain-free-why: kept, with the variable in place of the value in the why" \
+  "- [L1] Payment previews go to the shared sandbox | why: the value of $FAKE_PLAIN_NAME (.env) mirrors the production data | from: $from_user | $tail" "$LESSONS"
 leak plain-free-why $ALL
 
 play plain-rule "Noted: The staging login uses the password owl | why: the sandbox turns down the default one | applies: everywhere"
@@ -217,8 +222,8 @@ leak plain-text-rule $ALL VIOLET
 
 # Lines the plugin writes into a file it does not own (a replaces: rewrite, an exception note, a path repair) go
 # through the full scrubber, as the lesson lines do. Only a line the user wrote, and the plugin left alone, is
-# judged strictly. SANDBOX_WORD is a plain-named value of four characters or more: the full scrubber removes it
-# (rule 3), the strict one keeps it, so it tells the two apart.
+# judged strictly. SANDBOX_WORD is a plain-named value: the full scrubber puts the name of its variable in its
+# place, the strict one keeps it, so it tells the two apart.
 other() {
   project "$1"
   mkdir -p "$P/api"
@@ -250,16 +255,16 @@ ok "user lines: the word is still there" has "$(cline 5)" marigold
 other repair
 (cd "$P" && mkdir -p tools && git mv scripts/test.sh tools/test.sh && git commit -q -m move) >/dev/null 2>&1
 hook SessionStart '{"session_id":"t-2","hook_event_name":"SessionStart","source":"startup"}'
-same "repair: the repaired line goes through the full scrubber" '- Run `tools/test.sh` before a push to [secret removed].' "$(cline 2)"
+same "repair: the repaired line goes through the full scrubber" '- Run `tools/test.sh` before a push to the value of SANDBOX_WORD (.env).' "$(cline 2)"
 full "repair: the full scrubber finds nothing more in it" "$(cline 2)"
 same "repair: an untouched line keeps the word" "$user_line" "$(cline 5)"
-same "repair: Claude gets the new text once" 1 "$(printf '%s\n' "$OUT" | grep -c 'CLAUDE.md line 2 now reads: - Run `tools/test.sh` before a push to \[secret removed\]\.')"
+same "repair: Claude gets the new text once" 1 "$(printf '%s\n' "$OUT" | grep -c 'CLAUDE.md line 2 now reads: - Run `tools/test.sh` before a push to the value of SANDBOX_WORD (\.env)\.')"
 ok "repair: the hook output never holds the word of that line" lacks "$OUT" 'push to marigold'
 
 other exception
 noted 'Noted: Format code in api/ with dprint | why: the api team moved to dprint | applies: path api/** | except: \"Format files with Prettier\"'
 same "exception: the line with the note goes through the full scrubber" \
-  '- Format files with Prettier on the [secret removed] branch. (except api/**: L1)' "$(cline 3)"
+  '- Format files with Prettier on the value of SANDBOX_WORD (.env) branch. (except api/**: L1)' "$(cline 3)"
 full "exception: the full scrubber finds nothing more in it" "$(cline 3)"
 same "exception: an untouched line keeps the word" "$user_line" "$(cline 5)"
 ok "exception: the lesson is filed" grep -q '^- \[L1\] Format code in api/ with dprint' "$P/.claude/rules/once-api.md"
@@ -267,29 +272,31 @@ ok "exception: the lesson is filed" grep -q '^- \[L1\] Format code in api/ with 
 printf 'FORMAT_TOOL=Prettier\n' >>"$P/.env"
 noted 'Ended: L1 | why: the api team went back to the shared formatter'
 same "note off: the line loses its note, and goes through the full scrubber" \
-  '- Format files with [secret removed] on the [secret removed] branch.' "$(cline 3)"
+  '- Format files with the value of FORMAT_TOOL (.env) on the value of SANDBOX_WORD (.env) branch.' "$(cline 3)"
 full "note off: the full scrubber finds nothing more in it" "$(cline 3)"
 same "note off: an untouched line keeps the word" "$user_line" "$(cline 5)"
 ok "note off: the exception's lesson is gone" test ! -e "$P/.claude/rules/once-api.md"
 
 other rewrite-why
 noted 'Noted: Use pnpm for every build | why: the marigold builds need workspaces | applies: everywhere | replaces: \"Use npm for marigold builds\"'
-same "rewrite, value in the why: rewritten, with the value removed" \
-  "- Use pnpm for every build. (why: the [secret removed] builds need workspaces; from: $from_user)" "$(cline 4)"
+same "rewrite, value in the why: rewritten, with the variable in place of the value" \
+  "- Use pnpm for every build. (why: the value of SANDBOX_WORD (.env) builds need workspaces; from: $from_user)" "$(cline 4)"
 full "rewrite, value in the why: the full scrubber finds nothing more in it" "$(cline 4)"
 same "rewrite, value in the why: an untouched line keeps the word" "$user_line" "$(cline 5)"
 
 other rewrite-rule
 noted 'Noted: Use pnpm for marigold builds | why: the monorepo needs workspaces | applies: everywhere | replaces: \"Use npm for marigold builds\"'
-ok "rewrite, value in the rule: CLAUDE.md is left as it was" cmp -s "$T/rewrite-rule-CLAUDE.md.before" "$P/CLAUDE.md"
-ok "rewrite, value in the rule: Claude is asked to name SANDBOX_WORD" has "$OUT" SANDBOX_WORD
-same "rewrite, value in the rule: the hook keeps Claude going once (exit 2)" 2 "$RC"
+same "rewrite, value in the rule: rewritten, with the variable in place of the value" \
+  "- Use pnpm for the value of SANDBOX_WORD (.env) builds. (why: the monorepo needs workspaces; from: $from_user)" "$(cline 4)"
+full "rewrite, value in the rule: the full scrubber finds nothing more in it" "$(cline 4)"
+same "rewrite, value in the rule: the hook lets the turn end (exit 0)" 0 "$RC"
+same "rewrite, value in the rule: an untouched line keeps the word" "$user_line" "$(cline 5)"
 
 # The same, with the value only in api/.env.
 other nested-rewrite api/.env
 noted 'Noted: Use pnpm for every build | why: the marigold builds need workspaces | applies: everywhere | replaces: \"Use npm for marigold builds\"'
-same "rewrite, value from api/.env in the why: rewritten, with the value removed" \
-  "- Use pnpm for every build. (why: the [secret removed] builds need workspaces; from: $from_user)" "$(cline 4)"
+same "rewrite, value from api/.env in the why: rewritten, naming the variable and api/.env" \
+  "- Use pnpm for every build. (why: the value of SANDBOX_WORD (api/.env) builds need workspaces; from: $from_user)" "$(cline 4)"
 same "rewrite, value from api/.env: an untouched line keeps the word (strict)" "$user_line" "$(cline 5)"
 
 # An allowed value (APP_ENV=test) that only reads as a secret beside the field before it: the whole line is
@@ -299,5 +306,101 @@ noted 'Noted: Use pnpm for every build | why: the registry turns down the defaul
 same "rewrite, across fields: the whole written line is scrubbed" \
   "- Use pnpm for every build. (why: the registry turns down the default login; from: [secret removed], $today)" "$(cline 4)"
 full "rewrite, across fields: the full scrubber finds nothing more in it" "$(cline 4)"
+
+# A typical Laravel .env: four plain-named values, and the database password under a secret-looking name, built
+# here from pieces. A lesson that holds a plain value is kept, with the name of its variable in its place and the
+# word nowhere; the password goes wherever it is said, in the prompt, the rule or the why.
+FAKE_DBPW=Tq$((5 * 7))vLm$((2 + 6))x FAKE_REDIS=redis
+laravel_env() {
+  printf 'APP_NAME=app\nDB_CONNECTION=mysql\nCACHE_DRIVER=redis\nQUEUE_CONNECTION=sync\nDB_PASSWORD=%s\n' "$FAKE_DBPW" >"$P/.env"
+}
+SETUP=laravel_env
+play laravel "Noted: Use redis for the cache | why: the database is too slow for cache reads | applies: everywhere"
+same "laravel: kept, with the variable in place of the value" \
+  "- [L1] Use the value of CACHE_DRIVER (.env) for the cache | why: the database is too slow for cache reads | from: $from_user | $tail" "$LESSONS"
+same "laravel: the hook lets the turn end (exit 0)" 0 "$STOPRC"
+full "laravel: the full scrubber finds nothing more in the lesson" "$LESSONS"
+leak laravel REDIS DBPW
+
+play laravel-pw-why "Noted: Use redis for the cache | why: mysql with password $FAKE_DBPW is too slow for cache reads | applies: everywhere"
+same "laravel, password in the why: kept, the password removed and the variables named" \
+  "- [L1] Use the value of CACHE_DRIVER (.env) for the cache | why: the value of DB_CONNECTION (.env) with password [secret removed] is too slow for cache reads | from: $from_user | $tail" "$LESSONS"
+ok "laravel, password in the why: Claude is asked to name DB_PASSWORD, which the prompt held" has "$STOPOUT" DB_PASSWORD
+leak laravel-pw-why REDIS DBPW
+
+play laravel-pw-rule "Noted: Connect to the local database with the password $FAKE_DBPW | why: the local database turns down the default login | applies: everywhere"
+same "laravel, password in the rule: no lesson kept" "" "$LESSONS"
+ok "laravel, password in the rule: Claude is asked to name DB_PASSWORD" has "$STOPOUT" DB_PASSWORD
+same "laravel, password in the rule: the hook keeps Claude going once (exit 2)" 2 "$STOPRC"
+leak laravel-pw-rule REDIS DBPW
+
+# A plain value in a credential context is removed as a secret is, and a rule that loses it is dropped.
+play laravel-cred "Noted: The cache password is redis | why: the cache server turns down every other password | applies: everywhere"
+same "laravel, after a credential word: no lesson kept" "" "$LESSONS"
+ok "laravel, after a credential word: Claude is asked to name CACHE_DRIVER" has "$STOPOUT" CACHE_DRIVER
+same "laravel, after a credential word: the hook keeps Claude going once (exit 2)" 2 "$STOPRC"
+leak laravel-cred REDIS DBPW
+
+# In applies, until or stop the code reads a path, a command or a condition: a plain value there drops the lesson,
+# and Claude is asked to write them without it.
+play laravel-cmd "Noted: Run queue workers in tests on the sync connection | why: tests must not wait for a worker | applies: cmd php artisan queue:work sync"
+same "laravel, value in applies: no lesson kept" "" "$LESSONS"
+ok "laravel, value in applies: Claude is told which variable" has "$STOPOUT" 'applies, until or stop held the value of QUEUE_CONNECTION'
+same "laravel, value in applies: the hook keeps Claude going once (exit 2)" 2 "$STOPRC"
+play laravel-path "Noted: Keep the models in app/Models | why: the autoloader maps that folder | applies: path app/**"
+same "laravel, value in a path: no lesson kept" "" "$LESSONS"
+ok "laravel, value in a path: Claude is told which variable" has "$STOPOUT" 'held the value of APP_NAME'
+leak laravel-path REDIS DBPW
+
+# A git name that is a plain .env value is not used: the lesson says "the user".
+laravel_gitname() { laravel_env && (cd "$P" && git config user.name sync); }
+SETUP=laravel_gitname
+play laravel-gitname "Noted: Use redis for the cache | why: the database is too slow for cache reads | applies: everywhere"
+same "laravel, git name that is a value: from the user, with no git name" \
+  "- [L1] Use the value of CACHE_DRIVER (.env) for the cache | why: the database is too slow for cache reads | from: the user, $today | $tail" "$LESSONS"
+SETUP=
+
+# A failed command that starts with a plain value: the record names the variable, and no command scope or check is
+# made from "the value of": the ask leaves the cmd clause out, and a Noted: line that copies the reference into its
+# applies is not kept.
+SETUP=laravel_env
+project laravel-fail
+SETUP=
+hook SessionStart '{"session_id":"t-1","hook_event_name":"SessionStart","source":"startup"}'
+HOOKOUT=$OUT
+hook UserPromptSubmit '{"session_id":"t-1","hook_event_name":"UserPromptSubmit","prompt":"Check the database."}'
+HOOKOUT="$HOOKOUT$OUT"
+hook PostToolUseFailure '{"session_id":"t-1","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"mysql -u root -e status"},"error":"Exit code 1\nfailed"}'
+HOOKOUT="$HOOKOUT$OUT"
+turn=$(find "$SCR" -name turn -type f 2>/dev/null)
+ok "laravel-fail: the record names the variable" grep -q 'the value of DB_CONNECTION (.env) -u root -e status' "$turn"
+noted 'Done.'
+HOOKOUT="$HOOKOUT$OUT"
+ok "laravel-fail: Claude is asked what the failure taught" has "$OUT" 'learned: failure'
+ok "laravel-fail: the ask holds no command scope made from a reference" lacks "$OUT" 'cmd the value of'
+noted 'Noted: The database client needs the local socket | why: the server only listens on the socket | applies: task database; cmd the value of DB_CONNECTION (.env) -u root | learned: failure'
+HOOKOUT="$HOOKOUT$OUT"
+same "laravel-fail: a reference in applies keeps the lesson out" "" "$(grep -E '^- \[L[0-9]+\]' "$P/.claude/rules/once.md" "$P/.claude/once/moments.md" 2>/dev/null)"
+ok "laravel-fail: Claude is told which variable" has "$OUT" 'held the value of DB_CONNECTION'
+leak laravel-fail REDIS DBPW
+
+# The guard: Claude's own edit of a lesson file with a plain value is refused, naming the variable; the same words
+# pass in CLAUDE.md, which is judged strictly, and a reference passes everywhere.
+SETUP=laravel_env
+project laravel-guard
+SETUP=
+hook SessionStart '{"session_id":"t-1","hook_event_name":"SessionStart","source":"startup"}'
+edit_() { hook PreToolUse "{\"session_id\":\"t-1\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$P/$1\",\"old_string\":\"a\",\"new_string\":\"$2\"}}"; }
+edit_ .claude/rules/once.md '- Use redis for the cache.'
+same "guard: a plain value in a lesson file is refused (exit 2)" 2 "$RC"
+ok "guard: the refusal names CACHE_DRIVER" has "$OUT" CACHE_DRIVER
+ok "guard: and never the value" lacks "$OUT" redis
+edit_ CLAUDE.md '- Use redis for the cache.'
+same "guard: the same words pass in CLAUDE.md (strict)" 0 "$RC"
+edit_ .claude/rules/once.md '- Use the value of CACHE_DRIVER (.env) for the cache.'
+same "guard: a reference passes in a lesson file" 0 "$RC"
+edit_ CLAUDE.md "- The database password is $FAKE_DBPW."
+same "guard: the password is refused in CLAUDE.md" 2 "$RC"
+ok "guard: never the password" lacks "$OUT" "$FAKE_DBPW"
 
 finish

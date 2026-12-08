@@ -30,7 +30,8 @@ Demo video (3 minutes): VIDEO_LINK
    five scoped lessons for one prompt or tool call).
 4. A lesson ends on its own condition (a date, a file, a merged branch, an event), and a path that moved is repaired.
 5. A lesson can refuse an edit or a command; a failed command teaches one; a changed rule replaces its old line; no
-   value of the project's `.env` files is kept (see the limits for what that covers).
+   value of the project's `.env` files is kept: a secret is taken out, and any other value gives way to the name of
+   its variable (see the limits for what that covers).
 
 ## 2. Install, and what it needs
 
@@ -225,17 +226,24 @@ fixture project: these are small numbers. Details in [`scenarios/RESULTS.md`](sc
   same file, such as a redirect or `sed -i`, is not caught by it.
 - Secrets are judged against every `.env*` file in the project (any folder, but not `.git`, `node_modules`,
   `vendor` or `.worklog`) and by their shape. Wherever the plugin writes (lesson files, the lines it writes into
-  `CLAUDE.md`, scratch, the debug log), every `.env` value goes as a whole token, at any length and under any
-  name. The only values let through are true, false, yes, no, on, off, null, numbers of up to five digits, and
-  development, production, staging, test, local and localhost, and not even those under a secret-looking name or
-  right after a word such as "password". A quoted value over several lines counts folded and line by line. In
-  plain text, the word after a credential word and "is", "=" or ":" goes even when no `.env` file holds it. The
-  cost: an ordinary word that is also a `.env` value (say `APP_NAME=app`) is cut from lessons too, and a lesson
-  whose rule loses a word is dropped, with Claude asked once to name the variable instead. Values are matched in
-  the same letter case only, and a value Claude rewords or splits differently is not recognised. `state` holds no
-  text from the conversation at all. Lines you wrote in `CLAUDE.md` are checked more loosely, so ordinary words
-  there stay. Each hook looks for the `.env` files anew: over a tree of about 275,000 files this took under two
-  seconds on the Mac.
+  `CLAUDE.md`, scratch, the debug log), no `.env` value is written as a whole token, at any length. A value under
+  a secret-looking name (`DB_PASSWORD`, `API_KEY`), one shaped like a key, a token or a URL with a password, or one
+  right after a word such as "password" or its own variable's name, is taken out; a lesson whose rule loses one is
+  dropped, and Claude is asked once to name the variable instead. Any other value gives way to the name of its
+  variable, and the lesson is kept: with `CACHE_DRIVER=redis`, "Use redis for the cache" is filed as "Use the value
+  of CACHE_DRIVER (.env) for the cache" (a file path that holds a value, such as `.env.testing` beside
+  `APP_ENV=testing`, is left out of it). Only true, false,
+  yes, no, on, off, null, numbers of up to five digits, and development, production, staging, test, local and
+  localhost are left as they are. A quoted value over several lines counts folded and line by line. In plain text,
+  the word after a credential word and "is", "=" or ":" goes even when no `.env` file holds it. The cost: an
+  ordinary word that is also a `.env` value gives way too (with `APP_NAME=app`, `app/Models` is written "the value
+  of APP_NAME (.env)/Models"), and in `applies:`, `until:` and `stop:`, where a path, a command or a condition
+  can't take a variable's name, such a value still drops the lesson (with `APP_NAME=app`, no lesson can be scoped
+  to `app/**`). Claude's own edit of a lesson file that holds such a value is refused. Values are matched in the
+  same letter case only, and a value Claude rewords or splits differently is not recognised. `state` holds no text
+  from the conversation at all. Lines you wrote in `CLAUDE.md` are checked more loosely, so ordinary words there
+  stay. Each hook looks for the `.env` files anew: over a tree of about 275,000 files this took under two seconds
+  on the Mac.
 - A stop does not read exception notes. When a rule with a stop gets an exception for one folder or command, the
   stop still refuses the action there too.
 - A command stop of a lesson for some folders refuses the command only where it runs in one of them: the hook's

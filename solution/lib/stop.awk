@@ -16,9 +16,11 @@
 #   block <message>              keep Claude going once, with this message
 #   json <object>                the receipt for the user, as hook JSON output
 #   log <fixed words>            a line for the debug log, with ids and file names only
-# Every field is scrubbed before it is used. When the rule loses a value to the scrubber, or the why is left with
-# fewer than three words, or a secret turns up in any other field, the lesson is dropped and Claude is asked to
-# name the variable instead.
+# Every field is scrubbed before it is used. A plain .env value in the rule, the why, who or when gives way to a
+# reference to its variable (scrub.awk), and the lesson is kept. When the rule loses a value to the scrubber, or the
+# why is left with fewer than three words, or a secret turns up in any other field, the lesson is dropped and Claude
+# is asked to name the variable instead. A plain .env value in applies, until or stop, which the code reads as a
+# path, a command or a condition, drops the lesson too, and Claude is asked to write them without it.
 # Before it files anything, it sweeps: it replaces each path that moved with its new home (ONCE_HOMES) in the
 # lesson lines and the other instruction files, moves each lesson that sits in the wrong file to the right one,
 # keeping its id, and deletes each lesson whose until is met (ONCE_MET). A line in a DO NOT EDIT block of another
@@ -536,7 +538,7 @@ function relocate(   i, j, f, n, a, d, files) {
 
 # file_noted(i): scrubs, checks and files the i-th Noted: line.
 function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, w, f, from, key, id, failure, tk, exc, own,
-  sc, globs, inplace, k, j, note, tail) {
+  sc, globs, inplace, k, j, note, tail, refs) {
   bad = 0
   names = ""
   rule = scrub(N[i, "text"])
@@ -550,15 +552,29 @@ function file_noted(i,   rule, why, who, when, applies, until, stp, bad, names, 
   }
   who = scrub(N[i, "who"]); if (SCRUB_HITS) { bad = 1; names = join(names, SCRUB_NAMES) }
   when = scrub(N[i, "when"]); if (SCRUB_HITS) { bad = 1; names = join(names, SCRUB_NAMES) }
+  # The code reads applies, until and stop as a path, a command or a condition, where a reference to a variable
+  # can't stand in for its value: a plain .env value there keeps the lesson out too, and so does a reference.
   applies = scrub(N[i, "applies"]); if (SCRUB_HITS) { bad = 1; names = join(names, SCRUB_NAMES) }
+  refs = scrub_add(SCRUB_REFNAMES, SCRUB_KEPTNAMES)
   until = scrub(N[i, "until"]); if (SCRUB_HITS) { bad = 1; names = join(names, SCRUB_NAMES) }
+  refs = scrub_add(scrub_add(refs, SCRUB_REFNAMES), SCRUB_KEPTNAMES)
   stp = scrub(N[i, "stop"]); if (SCRUB_HITS) { bad = 1; names = join(names, SCRUB_NAMES) }
+  refs = scrub_add(scrub_add(refs, SCRUB_REFNAMES), SCRUB_KEPTNAMES)
   if (bad) {
     NDROP++
     TELL = TELL " once did not keep \"" rule "\": it held a secret value" \
       (names != "" ? " (the value of " names ")" : "") \
       ". Write the Noted: line again and name the variable" (names != "" ? " (" names ")" : " that holds it") \
       ", never the value."
+    return
+  }
+  if (refs != "") {
+    NDROP++
+    gsub(/ /, ", ", refs)
+    TELL = TELL " once did not keep \"" rule "\": its applies, until or stop held the value of " refs " from the project's" \
+      " .env files, or a reference to it. once never writes a .env value there, and the name of the variable can't" \
+      " stand in for it in a path, a command or a condition. Write the Noted: line again with a path, command or" \
+      " condition that holds neither."
     return
   }
   if (why == "") {
@@ -1051,7 +1067,11 @@ function fail_fill(outcome, applies, stp, text,   k, c, start, has, w, n, i) {
   split(c, w, "; ")
   n = split(w[1], w, " ")
   start = ""
-  for (i = 1; i <= n && i <= 3; i++) start = start (i > 1 ? " " : "") w[i]
+  for (i = 1; i <= n && i <= 3; i++) {
+    # A value the scrubber named in place of itself can't start a command scope ("the value of DB_CONNECTION").
+    if (tolower(w[i]) == "the" && w[i + 1] == "value" && w[i + 2] == "of") return applies
+    start = start (i > 1 ? " " : "") w[i]
+  }
   if (start == "" || index(start, "[secret removed]") || start ~ /[;&|<>()`"'\\$]/) return applies
   if (outcome == 1 && stp == "") FILL_STOP = "check cmd " start
   scope(applies)
@@ -1079,7 +1099,7 @@ function names_cmd(text, cmd,   n, p, i, c, rest, at, ok) {
     gsub(/[ \t]+/, " ", c)
     sub(/^ /, "", c)
     sub(/ $/, "", c)
-    if (c == "" || index(c, "[secret removed]")) return 0
+    if (c == "" || index(c, "[secret removed]") || index(tolower(c), "the value of ")) return 0
     rest = text
     ok = 0
     while ((at = index(rest, c)) > 0) {
@@ -1105,11 +1125,23 @@ function fail_ask(   m, k, many, seen, n, c, first) {
     for (k = 1; k <= NOK && k <= 5; k++) seen = seen (k > 1 ? ", " : "") "`" short(OKCMD[k]) "`"
     m = m " Seen to succeed after " (many ? "them" : "it") ": " seen "."
   } else m = m " No command was seen to succeed after " (many ? "them" : "it") "."
+  c = cmd_clean(short(FAILCMD[first]))
   m = m " If the failure taught you how this project really works, end your reply with: Noted: <what fails and why> |" \
-    " why: <the reason> | applies: task <keywords>; cmd " short(FAILCMD[first]) " | learned: failure. Name a working way only" \
-    " if it is among the commands seen to succeed, and then add | stop: check cmd " short(FAILCMD[first]) "." \
+    " why: <the reason> | applies: task <keywords>" (c != "" ? "; cmd " c : "") " | learned: failure. Name a working way" \
+    " only if it is among the commands seen to succeed" (c != "" ? ", and then add | stop: check cmd " c : "") "." \
     " If it was a one-off, say so in one line."
   return m
+}
+
+# cmd_clean(c): the command up to the first value the scrubber took out or named, which a scope can't hold, with
+# the spaces before it.
+function cmd_clean(c,   at, a) {
+  at = index(c, "[secret removed]")
+  a = index(tolower(c), "the value of ")
+  if (a && (!at || a < at)) at = a
+  if (at) c = substr(c, 1, at - 1)
+  sub(/ +$/, "", c)
+  return c
 }
 
 function short(c) { return length(c) > 120 ? substr(c, 1, 117) "..." : c }
@@ -1156,8 +1188,7 @@ function from_field(who, when,   g) {
   if (who == "") {
     g = ENVIRON["ONCE_GITNAME"]
     gsub(/[|()]/, "", g)
-    g = scrub(g)
-    who = (g != "" && !SCRUB_HITS) ? "the user (git: " g ")" : "the user"
+    who = (g != "" && scrub(g) == g) ? "the user (git: " g ")" : "the user"
   }
   sub(/[.]$/, "", when)
   if (tolower(when) == "today") when = TODAY
@@ -1393,7 +1424,7 @@ function report(   r, msg, block, missing, i, all, lost, t, sec) {
     for (i = 1; i <= NREAD && i <= 10; i++) print "note\t" scrub(READ[i])
     if (NREAD > 10) print "note\tand " (NREAD - 10) " more lines, each changed the same way."
     if (NOTEOFF != "") print "note\t" scrub("The exception notes of lessons that ended came off: " NOTEOFF ".")
-    if (REDACT != "") print "note\t" scrub("once removed what looked like a secret from " REDACT ".")
+    if (REDACT != "") print "note\t" scrub("once took what looked like a secret, or a .env value, out of " REDACT ".")
     if (lost != "") print "note\t" scrub(lost)
     if (sec != "") print "note\t" scrub(sec)
     if ((t = lint_ask(1)) != "") print "note\t" scrub(t)
@@ -1428,7 +1459,7 @@ function report(   r, msg, block, missing, i, all, lost, t, sec) {
   if (NREAD > 10) print "notice\tand " (NREAD - 10) " more lines, each changed the same way."
   if (REMOVED != "") r = part(r, REMOVED)
   if (PROTNOTE != "") r = part(r, PROTNOTE)
-  if (REDACT != "") r = part(r, "removed a secret from " REDACT)
+  if (REDACT != "") r = part(r, "took a secret or a .env value out of " REDACT)
   if (SECPROT != "") r = part(r, SECPROT " holds what looks like a secret in a DO NOT EDIT block; once left it")
   if (NLOST) r = part(r, "gone with no clear new home: " LOST)
   if (NDROP) r = part(r, "left out " NDROP " lesson" (NDROP > 1 ? "s" : "") " (a secret value, no why, a path it can't use, or a line it can't place)")
